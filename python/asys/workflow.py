@@ -148,6 +148,9 @@ class Launcher(EnvironmentHost):
         self.record['definitions_directory'] = str(definitions)
         if self.workflow_document is not None:
             self.record["workflow_root"] = self.workflow_document["root"]
+            if any('worktree' in step or 'merge' in step for file in self.workflow_document['files'].values()
+                   for _, step in flow._all_steps(file['data']['steps']) if isinstance(step, dict)):
+                self.prepare_git_workspaces()
         self.snapshot()
         self.say(f"Run {self.id}\nState: {self.directory}")
         self.prepare_environment(environment, args.link, human_target=self.human_target())

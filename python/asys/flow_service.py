@@ -141,7 +141,7 @@ class Session:
         # Results are read by name everywhere the step is visible: this scope,
         # the groups inside it, and the file's output.
         for _, other in flow._all_steps(steps):
-            for key in ('input', 'args', 'for_each'):
+            for key in ('input', 'args', 'for_each', 'workspace', 'worktree', 'merge'):
                 if key in other:
                     other[key] = flow.rename_in_value(other[key], name, to)
             if 'until' in other:

@@ -2,21 +2,40 @@
 // queue as BPMN runs. Documents are given in the resolved form the host sends.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { Environments } from '../../asys-runtime/javascript/environments.mjs';
 import { AsyncStore as Store } from '../src/async-store.mjs';
 import { WorkflowRuntime } from '../src/runtime.mjs';
 import { FLOW_ENGINE } from '../src/flow.mjs';
+import { GitWorkspaces } from '../src/git-workspaces.mjs';
 import { until } from './helpers.mjs';
 
 const executor = fileURLToPath(new URL('../../asys-runtime/tools/asys-runtime', import.meta.url));
 const worker = fileURLToPath(new URL('./job-worker.py', import.meta.url));
 const coordinator = fileURLToPath(new URL('./coordinator.py', import.meta.url));
+const executeGit = promisify(execFile);
+const git = async (cwd, ...args) => (await executeGit('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-C', cwd, ...args])).stdout.trim();
+async function gitFixture(t) {
+  const f = await fixture(t), workspace = join(f.root, 'workspace');
+  await git(workspace, 'init', '-q');
+  await writeFile(join(workspace, '.gitignore'), 'executions\nsaved-work.txt\npartial.txt\n');
+  await writeFile(join(workspace, 'base'), 'base\n');
+  await git(workspace, 'add', '-A'); await git(workspace, 'commit', '-m', 'Base');
+  f.git = new GitWorkspaces({ root: f.runtime.worktrees, workspace, id: 'run' });
+  f.tree = async name => f.git.createWorktree(await f.git.prepareWorktree({ name }, workspace, name));
+  f.commit = async (tree, name) => {
+    await writeFile(join(tree.path, name), `${name}\n`);
+    await git(tree.path, 'add', '--', name); await git(tree.path, 'commit', '-m', name);
+    return git(tree.path, 'rev-parse', 'HEAD');
+  };
+  return f;
+}
 
 const document = (steps, extra = {}, files = {}) => ({ root: 'main.yaml', files: {
   'main.yaml': { data: { asys: 'workflow/1', name: 'Test', start: Object.keys(steps)[0], steps, ...extra }, calls: extra.calls ?? {} },
@@ -410,4 +429,99 @@ test('called workflow jobs carry only the extensions selected in their own file'
   assert.deepEqual(jobs.find(job => job.input.where === 'root').metadata.extensions,[]);
   assert.deepEqual(jobs.find(job => job.input.where === 'child').metadata.extensions,
     ['/opt/asys/workflow-extensions/child/index.mjs']);
+});
+
+test('a workspace on a group propagates through a called flow and its nested coordinator actions', async t => {
+  const f = await gitFixture(t);
+  await f.start(document({
+    checkout: { worktree: { name: 'team' }, next: 'team' },
+    team: { group: { start: 'call', steps: { call: { call: 'team.yaml', input: { request: 'component' } } } },
+      workspace: '${checkout.path}', next: 'done' },
+    done: { end: 'Done' },
+  }, { calls: { 'team.yaml': 'team.yaml' } }, {
+    'team.yaml': { data: { asys: 'workflow/1', start: 'choose', steps: {
+      choose: { choose: { coordinator: 'coordinator', actions: ['work'], input: { select: [{ action: 'work' }] } }, next: 'done' },
+      work: { run: 'program', input: { step: 'component' } }, done: { end: 'Done' },
+    } }, calls: {} },
+  }));
+  const run = await finished(f), path = run.variables.checkout.path;
+  assert.ok(f.jobs().every(job => job.workspace === path));
+  for (const job of f.jobs()) assert.equal((await f.queue.paths(job.id)).workspace, path);
+  assert.equal(await readFile(join(path, 'component.txt'), 'utf8'), 'component');
+  assert.equal(await git(join(f.root, 'workspace'), 'status', '--porcelain'), '');
+});
+
+test('for_each scopes evaluate workspace selection for each team', async t => {
+  const f = await gitFixture(t), a = await f.tree('kernel'), b = await f.tree('adapter');
+  await f.start(document({
+    teams: { group: { start: 'work', steps: { work: { run: 'program', input: { step: '${item.name}' } } } },
+      for_each: '${teams_input}', workspace: '${item.path}', next: 'done' }, done: { end: 'Done' },
+  }), { teams_input: [a, b] });
+  const run = await finished(f);
+  assert.deepEqual(run.variables.teams.map(item => item.work.step), ['kernel', 'adapter']);
+  assert.deepEqual(f.jobs().map(job => job.workspace).sort(), [a.path, b.path].sort());
+});
+
+test('parallel merge activities serialize preparation and preserve both contributions', async t => {
+  const f = await gitFixture(t), a = await f.tree('kernel'), b = await f.tree('adapter'), target = await f.tree('integration');
+  const first = await f.commit(a, 'kernel.c'), second = await f.commit(b, 'adapter.c');
+  await f.start(document({
+    integrate: { parallel: ['first', 'second'], join: 'done' },
+    first: { merge: { commit: '${first_commit}', into: '${target}' } },
+    second: { merge: { commit: '${second_commit}', into: '${target}' } }, done: { end: 'Done' },
+  }), { first_commit: first, second_commit: second, target: target.path });
+  await finished(f);
+  assert.equal(await readFile(join(target.path, 'kernel.c'), 'utf8'), 'kernel.c\n');
+  assert.equal(await readFile(join(target.path, 'adapter.c'), 'utf8'), 'adapter.c\n');
+  assert.equal(f.jobs().length, 0);
+});
+
+test('a merge conflict reaches on_error with source, baseline and conflict paths', async t => {
+  const f = await gitFixture(t), a = await f.tree('kernel'), b = await f.tree('adapter'), target = await f.tree('candidate');
+  const first = await f.commit(a, 'shared.c');
+  // Different contents on the two branches trigger a real content conflict.
+  await writeFile(join(b.path, 'shared.c'), 'adapter changes\n'); await git(b.path, 'add', 'shared.c'); await git(b.path, 'commit', '-m', 'Different');
+  const incoming = await git(b.path, 'rev-parse', 'HEAD');
+  await f.git.merge(await f.git.prepareMerge({ commit: first, into: target.path }, join(f.root, 'workspace'), 'first'));
+  await f.start(document({
+    merge_component: { merge: { commit: '${incoming}', into: '${target}' }, on_error: 'report', next: 'done' },
+    report: { run: 'program', input: { conflict: '${merge_component}' }, next: 'done' }, done: { end: 'Done' },
+  }), { incoming, target: target.path });
+  const run = await finished(f);
+  assert.deepEqual(run.variables.report.conflict.conflicts, ['shared.c']);
+  assert.equal(run.variables.report.conflict.source, incoming);
+  assert.equal(run.variables.report.conflict.status, 'conflict');
+});
+
+test('cancel and resume keep the same worktree and replace only its interrupted worker job', async t => {
+  const f = await gitFixture(t), release = join(f.root, 'release-team');
+  await f.start(document({
+    checkout: { worktree: { name: 'team' }, next: 'work' },
+    work: { run: 'program', workspace: '${checkout.path}', input: { wait: '${release}' }, next: 'done' }, done: { end: 'Done' },
+  }), { release });
+  await until(() => f.jobs().some(job => job.status === 'submitted'));
+  const first = f.jobs()[0], path = first.workspace;
+  await f.runtime.cancelRun({ id: 'run' });
+  await f.restart();
+  await f.runtime.resumeRun({ id: 'run' });
+  await writeFile(release, 'go');
+  await finished(f);
+  const resumed = f.jobs()[0];
+  assert.notEqual(resumed.id, first.id);
+  assert.equal(resumed.workspace, path);
+  assert.equal((await f.queue.paths(resumed.id)).workspace, path);
+});
+
+test('a failed native activity can resume after its prerequisite is fixed', async t => {
+  const f = await gitFixture(t), source = await f.tree('kernel'), target = await f.tree('candidate');
+  const incoming = await f.commit(source, 'kernel.c');
+  await writeFile(join(target.path, 'pending.c'), 'pending\n');
+  await f.start(document({
+    integrate: { merge: { commit: '${incoming}', into: '${target}' }, next: 'done' }, done: { end: 'Done' },
+  }), { incoming, target: target.path });
+  assert.equal((await settled(f)).status, 'failed');
+  await rm(join(target.path, 'pending.c'));
+  await f.runtime.resumeRun({ id: 'run' });
+  await finished(f);
+  assert.equal(await readFile(join(target.path, 'kernel.c'), 'utf8'), 'kernel.c\n');
 });

@@ -13,12 +13,16 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   let runtimeRoot = '/var/lib/asys/runtime';
   let hostChannel;
   let awaitResume = false;
+  let worktrees, gitWorkspace, gitWorktrees;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--state' && argv[i + 1]) state = resolve(argv[++i]);
     else if (argv[i] === '--root' && argv[i + 1]) runtimeRoot = resolve(argv[++i]);
     else if (argv[i] === '--host-channel' && argv[i + 1]) hostChannel = argv[++i];
     else if (argv[i] === '--await-resume') awaitResume = true;
-    else throw new Error('Usage: workflow component [--state DIRECTORY] [--root DIRECTORY] [--host-channel NAME] [--await-resume]');
+    else if (argv[i] === '--worktrees' && argv[i + 1]) worktrees = resolve(argv[++i]);
+    else if (argv[i] === '--git-workspace' && argv[i + 1]) gitWorkspace = resolve(argv[++i]);
+    else if (argv[i] === '--git-worktrees' && argv[i + 1]) gitWorktrees = resolve(argv[++i]);
+    else throw new Error('Usage: workflow component [--state DIRECTORY] [--root DIRECTORY] [--host-channel NAME] [--await-resume] [--worktrees DIRECTORY] [--git-workspace DIRECTORY] [--git-worktrees DIRECTORY]');
   }
   outputTarget('workflow', env);
   const shutdown = new AbortController();
@@ -29,7 +33,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   process.once('SIGTERM', onSignal);
   let runtime, server, output, channel, stopHealth;
   try {
-    runtime = new WorkflowRuntime({ store: new AsyncStore(state), environments: new Environments(runtimeRoot) });
+    runtime = new WorkflowRuntime({ store: new AsyncStore(state), environments: new Environments(runtimeRoot), worktrees,
+      gitPaths: gitWorkspace || gitWorktrees ? { workspace: gitWorkspace, worktrees: gitWorktrees } : null });
     // An explicit resume must replace unfinished jobs before execution starts.
     if (!awaitResume) await runtime.recover();
     server = workflowServer(runtime, { signal: shutdown.signal });

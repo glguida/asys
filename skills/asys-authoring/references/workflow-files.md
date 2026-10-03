@@ -49,11 +49,90 @@ finishes it.
 | `wait` | `wait: approved` (a message name) | the message payload |
 | `delay` | `delay: PT10M` | none |
 | `compensate` | `compensate: all` or a step ID | none |
+| `worktree` | `worktree: {name: kernel, base: HEAD}` | path, branch, base, full commit ID and clean state |
+| `merge` | `merge: {commit: "${component.commit}", into: "${candidate.path}"}` | before, source and resulting commit IDs |
 | `end` | `end: Accepted` | ends this scope |
 
 `run`, `group` and `call` take `for_each: ${list}`, `as: name` (default
 `item`; `index` counts from 1), `sequential: true` and `until`; the result is
-the list of finished items' results.
+the list of finished items' results. `run`, `group`, `call` and `choose` also
+take `workspace: ${checkout.path}`. A scope passes that directory to its nested
+jobs, actions, iterations and calls; called files still see only their declared
+inputs as expression names. The normal filesystem job queue and worker process
+handle the selected workspace.
+
+## Git workspaces
+
+These are native `workflow/1` activities, with ordinary step events, checkpointing,
+`on_error` and timeouts. They do not require an environment Git worker or extension.
+The supplied workspace must have a Git commit. Each run creates a private bare
+repository and linked worktrees under `RUN/worktrees/RUN_ID/`. They share objects
+and branch refs, while each checkout has its own HEAD, index and build directory.
+The launcher mounts the original Git paths at matching absolute paths in both
+containers so the host can also inspect the checkouts.
+
+`worktree` accepts `name`, `base`, `snapshot` and `submodules`. Names use ASYS name
+syntax; omitted names are derived from the activity execution. `base` defaults to
+the current scope's HEAD and is resolved to a full commit before creation. `snapshot:
+true` includes pending tracked and nonignored untracked files in a private commit,
+without changing the original index or HEAD. Untracked ASYS session files are excluded.
+Initialized submodules are populated recursively from local source caches in fresh
+module checkouts; native activities do not download dependencies. Tracked changes
+inside a dependency must be committed first. Source acquisition keeps the worker
+environment's existing egress policy.
+
+A named worktree is retained across visits and resume. Reopening it returns its
+current `commit` and `clean` state; it never resets unfinished work or the branch,
+and a newly supplied base does not replace an existing checkout. Use `merge` to
+bring an updated baseline into a continuing team. Worktrees remain after a failure
+or cancellation. All workers can still access mounted directories: workspace
+selection prevents accidental checkout/index sharing, and is not a security boundary.
+
+```yaml
+steps:
+  team_checkout:
+    worktree: {name: kernel, snapshot: true}
+    next: implement
+  implement:
+    call: surgeon-team.yaml
+    workspace: ${team_checkout.path}
+    input: {request: "${request}"}
+    next: candidate
+  candidate:
+    worktree: {name: integration}
+    next: merge_component
+  merge_component:
+    merge: {commit: "${implement.commit}", into: "${candidate.path}"}
+    on_error: repair
+    next: test_candidate
+  repair:
+    run: integrator
+    workspace: ${candidate.path}
+    input: {request: "Resolve and commit this candidate merge: ${merge_component}"}
+    next: test_candidate
+  test_candidate:
+    run: verifier
+    workspace: ${candidate.path}
+    input: {request: Test the committed candidate and return its full commit ID.}
+    next: admit
+  admit:
+    merge: {commit: "${test_candidate.commit}", mode: ff-only}
+    next: done
+  done: {end: Tested candidate published}
+```
+
+Gate admission on the verifier's approval and unchanged candidate commit in a
+production workflow. `merge.commit` is a full SHA-1 or SHA-256 commit ID, never a
+moving branch name. `into` defaults to the current scope's workspace. `mode` is
+`merge` (a merge commit) or `ff-only`. Git activities serialize preparation and
+mutation within a run. Target edits made after preparation are rejected. The
+merge result includes `path`, `before`, `source` and `commit`; a conflict carries
+`conflicts`, `status: conflict` and `exception` through `on_error`, while its
+unresolved index remains in that candidate for the assigned resolver. An unrelated
+baseline checkout is unaffected. Publishing into the originally supplied workspace
+requires `ff-only` and a clean target; pending user files are preserved on refusal.
+Resume reuses the recorded worktree and merge intent, including a merge that Git
+committed just before a lost workflow checkpoint.
 
 ## Expressions
 

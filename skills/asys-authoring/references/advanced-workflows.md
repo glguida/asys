@@ -100,7 +100,11 @@ implement: {run: goal}
 Branches are steps without `next`; a branch of several steps is a `group`,
 whose result maps its steps to their results (`search.local`). The join waits
 for every branch. A failing branch cancels the others unless it has
-`on_error`. Branches share the workspace: give each its own files.
+`on_error`. Branches share the workspace by default. Give concurrent writers
+separate `worktree` checkouts and scope their jobs with `workspace`; see
+[Git workspaces](workflow-files.md#git-workspaces). Put a recoverable failure
+route inside each branch so it completes with findings before the parallel
+parent can cancel its peers.
 
 ## Agent-selected work
 

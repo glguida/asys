@@ -24,6 +24,9 @@ JSON. A workflow file should use that vocabulary directly.
   calls to other workflows, agent-selected work, message waits, deadlines and
   delays, error routing and compensation.
 - Calling another workflow file is a first-class step, so workflows compose.
+- Native Git worktree and merge steps isolate concurrent writers and admit
+  pinned, independently tested commits. Workspace selection on jobs and scopes
+  uses the existing job queue; see the format reference's Git workspace section.
 - The engine speaks the existing host-channel protocol and Workflow service, so
   `asys-run`, `--resume`, `--upgrade`, `asys status`, coordinated `asys update`
   and the dashboard work unchanged.

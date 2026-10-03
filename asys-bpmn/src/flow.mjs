@@ -17,11 +17,12 @@ import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { checkExpression, feel, messagePaths } from './expressions.mjs';
 import { clone, digest, errorRecord, object } from './values.mjs';
+import { GitWorkspaces } from './git-workspaces.mjs';
 
 export const FORMAT = 'workflow/1';
 export const FLOW_ENGINE = 'asys-flow/1';
 const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
-const KINDS = ['run', 'parallel', 'group', 'call', 'switch', 'repeat', 'choose', 'wait', 'delay', 'compensate', 'end'];
+const KINDS = ['run', 'parallel', 'group', 'call', 'switch', 'repeat', 'choose', 'wait', 'delay', 'compensate', 'worktree', 'merge', 'end'];
 const POLL = 50;
 const now = () => new Date().toISOString();
 const copy = value => value === undefined ? null : clone(value);
@@ -78,7 +79,7 @@ function* fileExpressions(data) {
     for (const [name, step] of Object.entries(map ?? {})) {
       if (!object(step)) continue;
       const at = `${prefix}${name}`;
-      for (const key of ['input', 'args']) if (key in step) yield* text(`${at}.${key}`, step[key]);
+      for (const key of ['input', 'args', 'workspace', 'worktree', 'merge']) if (key in step) yield* text(`${at}.${key}`, step[key]);
       if ('for_each' in step) yield* bare(`${at}.for_each`, step.for_each);
       if ('until' in step) yield* bare(`${at}.until`, step.until);
       if (Array.isArray(step.switch)) for (const [index, option] of step.switch.entries()) yield* bare(`${at}.switch[${index}].when`, option?.when);
@@ -120,6 +121,9 @@ export class FlowExecution {
     this.events = []; this.pending = new Set(); this.waiters = new Map();
     this.abort = new AbortController(); this.scheduled = null; this.saving = 0;
     this.stepControllers = new WeakMap(); this.working = 0; this.idle = 0;
+    this.git = new GitWorkspaces({ root: runtime.worktrees, workspace: record.workspace, id: record.id,
+      hostRoot: runtime.gitPaths?.worktrees ?? runtime.worktrees, hostWorkspace: runtime.gitPaths?.workspace ?? record.workspace });
+    this.gitActivityQueue = Promise.resolve();
     // SendMessage accepts the messages a wait step names.
     this.index = new Map();
     for (const file of Object.values(this.document.files)) {
@@ -160,7 +164,7 @@ export class FlowExecution {
   frame(parent, scope, cursor, variables, extra = {}) {
     const id = `f${++this.state.sequence}`;
     this.state.frames[id] = { id, parent: parent?.id ?? null, scope, cursor, variables: copy(variables ?? {}),
-      locals: {}, status: 'running', visits: {}, completed: [], ...extra };
+      locals: {}, status: 'running', visits: {}, completed: [], workspace: parent?.workspace ?? this.record.workspace, ...extra };
     return this.state.frames[id];
   }
 
@@ -249,7 +253,8 @@ export class FlowExecution {
         await this.parallel(frame, step);
         return { next: step.join };
       case 'group': {
-        const child = await this.child(frame, 'group', this.inner(frame, name), step.group.start);
+        const child = await this.child(frame, 'group', this.inner(frame, name), step.group.start,
+          { workspace: await this.workspace(frame, step, this.context(frame)) });
         return { result: copy(child.variables), next: step.next };
       }
       case 'call': return { result: await this.call(frame, name, step, this.context(frame), 'call'), next: step.next };
@@ -264,6 +269,8 @@ export class FlowExecution {
       case 'delay':
         await this.delay(frame, step.delay);
         return { result: null, next: step.next };
+      case 'worktree': case 'merge':
+        return { result: await this.gitActivity(frame, name, step), next: step.next };
       case 'compensate':
         await this.compensate(frame, step.compensate);
         return { next: step.next };
@@ -331,7 +338,8 @@ export class FlowExecution {
     if (!target) throw new Error(`${name}: ${step.call} was not resolved when the workflow was loaded`);
     const callee = this.document.files[target].data;
     const child = await this.child(frame, key, { file: target, path: [] }, callee.start,
-      { variables: this.value(copy(step.input ?? {}), context), call: name });
+      { variables: this.value(copy(step.input ?? {}), context), call: name,
+        workspace: await this.workspace(frame, step, context) });
     return this.result(child);
   }
 
@@ -355,7 +363,8 @@ export class FlowExecution {
       let result;
       if ('run' in step) result = await this.job(frame, name, step, { ...context, ...locals }, { item: index + 1 });
       else if ('call' in step) result = await this.call(frame, name, step, { ...context, ...locals }, `item:${index}`);
-      else result = copy((await this.child(frame, `item:${index}`, this.inner(frame, name), step.group.start, { locals })).variables);
+      else result = copy((await this.child(frame, `item:${index}`, this.inner(frame, name), step.group.start,
+        { locals, workspace: await this.workspace(frame, step, { ...context, ...locals }) })).variables);
       results[index] = copy(result);
       await this.checkpoint();
     };
@@ -482,6 +491,7 @@ export class FlowExecution {
   async choose(frame, name, step) {
     const spec = step.choose, map = this.scopeSteps(frame.scope);
     const state = frame.step;
+    state.workspace ??= await this.workspace(frame, step, this.context(frame));
     state.actions ??= {};
     const entries = spec.actions.map(action => ({ id: action, name: action, description: map[action]?.description ?? '',
       inputPaths: [...new Set(['input', 'args'].flatMap(key => expressionsIn(map[action]?.[key]).flatMap(messagePaths)))].sort() }));
@@ -502,7 +512,7 @@ export class FlowExecution {
     for (const [id, action] of Object.entries(state.actions)) if (action.status === 'running') start(id, action);
 
     let outcome;
-    const coordinator = this.job(frame, name, { run: spec.coordinator, input: spec.input ?? {} }, this.context(frame),
+    const coordinator = this.job(frame, name, { run: spec.coordinator, input: spec.input ?? {}, workspace: state.workspace }, this.context(frame),
       { metadata: { actions: { version: 1, entries } } });
     coordinator.then(result => { outcome = { result }; }, error => { outcome = { error }; });
     let directory;
@@ -586,7 +596,8 @@ export class FlowExecution {
         const action = map[request.action];
         const locals = { message: copy(request.input) };
         this.value(copy(action.input ?? {}), { ...this.context(frame), ...locals });
-        const child = this.frame(frame, frame.scope, request.action, {}, { shares: this.owner(frame).id, locals });
+        const child = this.frame(frame, frame.scope, request.action, {}, { shares: this.owner(frame).id, locals,
+          workspace: frame.step.workspace ?? frame.workspace ?? this.record.workspace });
         frame.step.children ??= {};
         frame.step.children[`action:${id}`] = child.id;
         state.actions[id] = { request: copy(request), status: 'running', child: child.id };
@@ -613,12 +624,13 @@ export class FlowExecution {
       const args = this.value(copy(step.args ?? []), context);
       if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string')) throw new Error(`${name}: args must be strings`);
       const activity = this.activityId(frame, name);
-      job = this.record.jobs[key] = { id: randomUUID().replaceAll('-', ''), activityId: activity, type: step.run, args, input,
+      const workspace = await this.workspace(frame, step, context);
+      job = this.record.jobs[key] = { id: randomUUID().replaceAll('-', ''), activityId: activity, type: step.run, args, input, workspace,
         status: 'publishing', metadata: { name, workflow_id: this.record.workflowId, run_id: this.record.id,
           environment: this.record.environment, activity_id: activity, execution_id: key, file: frame.scope.file,
           extensions: this.document.files[frame.scope.file].extensions?.[step.run] ?? [],
           ...(item && { item }), ...metadata } };
-      this.event('job.created', activity, { jobId: job.id, type: job.type, executionId: key, frame: frame.id, workspace: this.record.workspace });
+      this.event('job.created', activity, { jobId: job.id, type: job.type, executionId: key, frame: frame.id, workspace });
       await this.checkpoint();
     }
     if (job.status === 'completed') return copy(job.result);
@@ -628,7 +640,7 @@ export class FlowExecution {
     if (job.status === 'publishing') {
       const directory = join(this.runtime.jobRoot, job.id);
       makeDirectory(directory, { recursive: true, mode: 0o700 });
-      await this.queue.submit(job.type, job.id, { directory, workspace: this.record.workspace, args: job.args, input: job.input, metadata: job.metadata });
+      await this.queue.submit(job.type, job.id, { directory, workspace: job.workspace ?? this.record.workspace, args: job.args, input: job.input, metadata: job.metadata });
       job.status = 'submitted';
       await this.checkpoint();
       if (job.cancelRequested) await this.queue.cancel(job.id);
@@ -694,6 +706,45 @@ export class FlowExecution {
     let controller = this.stepControllers.get(frame.step);
     if (!controller) this.stepControllers.set(frame.step, controller = new AbortController());
     return AbortSignal.any([this.abort.signal, controller.signal]);
+  }
+
+  async workspace(frame, step, context) {
+    const workspace = step.workspace === undefined ? frame.workspace ?? this.record.workspace : this.value(step.workspace, context);
+    if (step.workspace !== undefined) await this.git.directory(workspace);
+    return workspace;
+  }
+
+  async gitActivity(frame, name, step) {
+    // Hold one activity lease across preparation, checkpoint and mutation so
+    // parallel merges of the same target each observe the previous result.
+    const previous = this.gitActivityQueue;
+    let release;
+    this.gitActivityQueue = new Promise(resolve => { release = resolve; });
+    this.working++;
+    this.schedule();
+    await previous;
+    const kind = frame.step.kind, signal = this.stepSignal(frame);
+    try {
+      signal.throwIfAborted();
+      if (!frame.step.git) {
+        const spec = this.value(copy(step[kind]), this.context(frame));
+        const operation = `${this.record.id}:${this.jobKey(frame, name)}`;
+        const workspace = frame.workspace ?? this.record.workspace;
+        frame.step.git = kind === 'worktree' ? await this.git.prepareWorktree(spec, workspace, operation, signal)
+          : await this.git.prepareMerge(spec, workspace, operation, signal);
+        await this.checkpoint();
+      }
+      const result = kind === 'worktree' ? await this.git.createWorktree(frame.step.git, signal) : await this.git.merge(frame.step.git, signal);
+      this.stepEvent(`git.${kind}`, frame, name, result);
+      return result;
+    } catch (error) {
+      if (!signal.aborted) {
+        // Native effects use the same retry boundary as failed worker jobs.
+        const { recovery: _previous, ...point } = this.record;
+        this.recovery = clone({ ...point, definition: this.state });
+      }
+      throw error;
+    } finally { this.working--; release(); }
   }
 
   // Values

@@ -11,7 +11,7 @@ def native_graph(view, worker_kinds):
     types = {'run': 'task', 'choose': 'adHocSubProcess', 'group': 'subProcess',
              'repeat': 'subProcess', 'parallel': 'parallelGateway', 'switch': 'exclusiveGateway',
              'call': 'callActivity', 'end': 'endEvent', 'wait': 'intermediateCatchEvent',
-             'delay': 'intermediateCatchEvent'}
+             'delay': 'intermediateCatchEvent', 'worktree': 'serviceTask', 'merge': 'serviceTask'}
     nodes = []
     for step in diagram['nodes']:
         state = states.get(step['id'], {})

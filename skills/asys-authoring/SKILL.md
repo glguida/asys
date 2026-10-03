@@ -48,9 +48,13 @@ and serialize its turns. Request/reply uses coordinator action tools; Senate
 provides bounded deliberation. See [communication and continuity](references/advanced-workflows.md#communication-and-continuity).
 
 Specify deliverables, file ownership for concurrent writers, result fields and
-the checks establishing success. Jobs share the actual workspace; asys does not
-copy outputs between stages or create isolated worktrees. Serialize edits to the
-same files unless the project explicitly arranges isolation.
+the checks establishing success. Jobs share the run workspace by default.
+Use native `worktree` activities and `workspace` on a run, group, call or choose
+to isolate concurrent writers. Scope workspace selection reaches nested jobs
+and called flows. Commit before testing; merge the tested full commit ID into
+a private integration candidate, test that candidate, then admit it with an
+`ff-only` merge. Catch recoverable errors inside each parallel branch.
+See [Git workspaces](references/workflow-files.md#git-workspaces).
 
 Use the same named definitions standalone and in workflows. Named workers accept
 `{request, parameters?}`. Programs may define their own input schema. Stdout is a

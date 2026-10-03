@@ -18,11 +18,14 @@ const now = () => new Date().toISOString();
 const fail = (message, code = Code.InvalidArgument) => { throw new ConnectError(message, code); };
 
 export class WorkflowRuntime {
-  constructor({ store, environments, workspace = join(dirname(environments.root), 'workspace') }) {
+  constructor({ store, environments, workspace = join(dirname(environments.root), 'workspace'),
+    worktrees = join(dirname(environments.root), 'worktrees'), gitPaths = null }) {
     this.store = store;
     this.environments = environments;
     this.jobRoot = join(dirname(environments.root), 'jobs');
     this.workspace = workspace;
+    this.worktrees = worktrees;
+    this.gitPaths = gitPaths;
     this.definitions = new Map();
     this.active = new Map();
     this.resuming = new Map();
@@ -115,7 +118,7 @@ export class WorkflowRuntime {
       job.status = 'publishing';
       events.push({ type: 'job.created', activityId: job.activityId,
         data: { jobId: job.id, retryOf: previousId, type: job.type,
-          executionId: job.metadata.execution_id, workspace: point.workspace } });
+          executionId: job.metadata.execution_id, workspace: job.workspace ?? point.workspace } });
     }
     // Record the new job IDs before dispatch. Recovery reuses these IDs, so a
     // launcher or engine restart cannot accidentally execute a job twice.

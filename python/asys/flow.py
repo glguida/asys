@@ -14,21 +14,23 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 FORMAT = 'workflow/1'
-KINDS = ('run', 'parallel', 'group', 'call', 'switch', 'repeat', 'choose', 'wait', 'delay', 'compensate', 'end')
+KINDS = ('run', 'parallel', 'group', 'call', 'switch', 'repeat', 'choose', 'wait', 'delay', 'compensate', 'worktree', 'merge', 'end')
 COMMON = {'next', 'on_error', 'timeout', 'on_timeout', 'undo', 'description'}
 # result: a shared name the step's result is also stored under, as several
 # steps may update one ledger (BPMN's asys:job result attribute).
 FIELDS = {
-    'run': {'input', 'args', 'for_each', 'as', 'sequential', 'until', 'result'},
+    'run': {'input', 'args', 'for_each', 'as', 'sequential', 'until', 'result', 'workspace'},
     'parallel': {'join'},
-    'group': {'for_each', 'as', 'sequential', 'until', 'result'},
-    'call': {'input', 'for_each', 'as', 'sequential', 'until', 'result'},
+    'group': {'for_each', 'as', 'sequential', 'until', 'result', 'workspace'},
+    'call': {'input', 'for_each', 'as', 'sequential', 'until', 'result', 'workspace'},
     'switch': {'default'},
     'repeat': {'result'},
-    'choose': {'result'},
+    'choose': {'result', 'workspace'},
     'wait': {'result'},
     'delay': set(),
     'compensate': set(),
+    'worktree': {'result'},
+    'merge': {'result'},
     'end': set(),
 }
 CHOOSE = {'coordinator', 'actions', 'input', 'sequential', 'until'}
@@ -411,9 +413,11 @@ def _check_scope(document, at, steps, start, start_at, outer, kinds, report, *, 
                 _check_expression(expression, visible, f'{where}.for_each', report)
         if 'until' in step:
             _check_expression(_bare(step['until']), local | {name}, f'{where}.until', report)
-        for key in ('input', 'args'):
+        for key in ('input', 'args', 'workspace', 'worktree', 'merge'):
             for expression in interpolations(step.get(key, {})):
                 _check_expression(expression, local, f'{where}.{key}', report)
+        if 'workspace' in step and (not isinstance(step['workspace'], str) or not step['workspace']):
+            report(f'{where}.workspace', 'workspace is a prepared worktree path or its expression')
         _check_kind(document, kind, step, where, steps, local, kinds, referenced, report, target)
     if top:
         # Branches, actions and undo steps finish where they are used; every
@@ -518,6 +522,23 @@ def _check_kind(document, kind, step, where, steps, visible, kinds, referenced, 
     elif kind == 'compensate':
         if value != 'all':
             target(f'{where}.compensate', value)
+    elif kind in {'worktree', 'merge'}:
+        fields = {'name', 'base', 'snapshot', 'submodules'} if kind == 'worktree' else {'commit', 'into', 'mode'}
+        if not isinstance(value, dict):
+            report(f'{where}.{kind}', f'{kind} is a mapping')
+            return
+        for key in set(value) - fields:
+            report(f'{where}.{kind}.{key}', f'not a key of {kind}')
+        for key in set(value) & {'name', 'base', 'commit', 'into', 'mode'}:
+            if not isinstance(value[key], str) or not value[key]:
+                report(f'{where}.{kind}.{key}', 'a nonempty string or expression')
+        for key in set(value) & {'snapshot', 'submodules'}:
+            if not isinstance(value[key], bool):
+                report(f'{where}.{kind}.{key}', 'true or false')
+        if kind == 'merge' and 'commit' not in value:
+            report(f'{where}.merge', 'merge needs the full commit ID to integrate')
+        if kind == 'merge' and value.get('mode', 'merge') not in {'merge', 'ff-only'}:
+            report(f'{where}.merge.mode', 'merge or ff-only')
     elif kind == 'end':
         if not isinstance(value, str) or not value:
             report(f'{where}.end', 'end gives a label')

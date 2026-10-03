@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import time
 import uuid
@@ -188,7 +189,40 @@ class EnvironmentHost(ComponentHost):
         for name in ('runtime', 'jobs'):
             options += ['--bind', f'{self.directory / name},/var/lib/asys/{name},rw']
         options += ['--bind', f"{self.record['workspace']},/var/lib/asys/workspace,rw"]
+        if self.record.get('git_worktrees'):
+            # Git stores absolute worktree links. Keep identical Git paths in
+            # the host and both containers, alongside queue-relative mounts.
+            worktrees = Path(self.record['git_worktrees'])
+            if worktrees != self.directory / 'worktrees' or not worktrees.is_dir():
+                raise LaunchError('Saved Git worktree directory is unavailable')
+            options += ['--bind', f'{worktrees},/var/lib/asys/worktrees,rw']
+            for path in dict.fromkeys([self.record['workspace'], str(worktrees),
+                                       *self.record.get('git_source_directories', [])]):
+                if ',' in path:
+                    raise LaunchError('Git paths cannot contain commas (dcomp mount syntax)')
+                if path in {'/var/lib/asys/workspace', '/var/lib/asys/worktrees'}:
+                    continue
+                if any(Path(path) == Path(prefix) or Path(path).is_relative_to(prefix)
+                       or Path(prefix).is_relative_to(path)
+                       for prefix in ('/var/lib/asys', '/var/lib/asys-bpmn', '/opt/asys', '/etc/asys')):
+                    raise LaunchError(f'Git path conflicts with an internal container path: {path}')
+                options += ['--bind', f'{path},{path},rw']
         return options
+
+    def prepare_git_workspaces(self):
+        path = self.directory / 'worktrees'
+        mkdir(path)
+        self.record['git_worktrees'] = str(path)
+        # A supplied workspace may itself be a linked checkout. Its Git
+        # metadata can live outside the workspace mount.
+        result = subprocess.run(['git', '-C', self.record['workspace'], 'rev-parse',
+                                 '--path-format=absolute', '--git-common-dir'],
+                                capture_output=True, text=True, check=False)
+        self.record['git_source_directories'] = []
+        if result.returncode == 0:
+            source = Path(result.stdout.strip()).resolve()
+            if not source.is_relative_to(self.record['workspace']):
+                self.record['git_source_directories'].append(str(source))
 
     def worker_models(self):
         return system_models(self.args.root)
@@ -216,6 +250,10 @@ class EnvironmentHost(ComponentHost):
         self.add('workers', 'environment', options)
 
     def add(self, role, directory, options):
+        if role == 'engine' and self.record.get('git_worktrees'):
+            options = [*options, '--arg=--worktrees', '--arg=/var/lib/asys/worktrees',
+                       '--arg=--git-workspace', f"--arg={self.record['workspace']}",
+                       '--arg=--git-worktrees', f"--arg={self.record['git_worktrees']}"]
         if role == 'workers' and (self.directory / 'worker-bindings/workers.json').is_file():
             original = Environment(Path(self.record['environment_directory']))
             target = ('/opt/asys/environment/external/workers.json' if original.external
