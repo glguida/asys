@@ -350,6 +350,28 @@ test('a coordinator chooses actions, which read its request as message', async t
   assert.deepEqual(job.metadata.actions.entries[0], { id: 'module', name: 'module', description: 'Build one module.', inputPaths: ['message.name'] });
 });
 
+test('a failed action stops a coordinator that keeps waiting, and resume retries its failed job', async t => {
+  const f = await fixture(t);
+  await f.start(document({
+    build: { choose: { coordinator: 'coordinator', actions: ['module'],
+      input: { ignoreFailure: true, select: [{ action: 'module' }] } }, next: 'done' },
+    module: { run: 'program', input: { failOnce: true } },
+    done: { end: 'Done' },
+  }));
+  const run = await until(() => {
+    const current = f.runtime.getRun({ id: 'run' }).run;
+    return current.status === 'failed' && current;
+  }, { timeout: 3000 });
+  assert.match(run.error, /action module failed/);
+  const failed = f.jobs().find(job => job.activityId === 'module');
+  const leader = f.jobs().find(job => job.activityId === 'build');
+  assert.equal(failed.status, 'failed');
+  assert.equal(leader.cancelRequested, true);
+  await f.runtime.resumeRun({ id: 'run' });
+  await finished(f);
+  assert.equal(f.jobs().filter(job => job.activityId === 'module' && job.status === 'completed').length, 1);
+});
+
 test('recovery resumes nested frames without running finished or submitted jobs again', async t => {
   const f = await fixture(t);
   const release = join(f.root, 'release');

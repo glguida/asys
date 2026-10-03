@@ -23,6 +23,9 @@ def wait(identifier):
         if path.exists():
             state = json.loads(path.read_text())
             if state["status"] == "failed":
+                if config.get("ignoreFailure"):
+                    time.sleep(0.02)
+                    continue
                 raise RuntimeError(state["error"])
             if state["status"] == "completed":
                 return state.get("result")

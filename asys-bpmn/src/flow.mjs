@@ -553,6 +553,12 @@ export class FlowExecution {
         }
         await sleep(POLL, undefined, { signal });
       }
+    } catch (error) {
+      // A failed action must not wait for the coordinator to notice it. On
+      // shutdown the runtime abort already releases waits; retain those jobs
+      // for recovery instead of cancelling them here.
+      if (!this.abort.signal.aborted) await this.cancelChildren(frame);
+      throw error;
     } finally {
       await Promise.allSettled([coordinator, ...running.values()]);
     }
