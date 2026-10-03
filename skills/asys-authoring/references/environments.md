@@ -65,7 +65,14 @@ input asys.human.v1.Human human
 ```
 
 The manifest's docker line names the image. With a Dockerfile, new runs and
-resume build using the current base and cache. Without one, the image must
+resume reuse an existing environment image when the local context and installed
+ASYS base images are unchanged. Context contents, file names, modes and links,
+release bindings and available local external-base image IDs form the cache key.
+A missing image or changed input triggers a Docker build. Cache records live in
+`ASYS_STATE_ROOT/images/environments`; the environment source stays untouched.
+The first launch after installing this cache builds once to record the inputs.
+Ignored files are conservatively included in the context hash; parameterized
+`FROM` references are built without image reuse. Without a Dockerfile, the image must
 already exist. Program-only environments may omit unused inputs. The generated
 environment declares inference and human, so remove inference explicitly if a
 pure program environment should run without an inference endpoint.

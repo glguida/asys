@@ -114,6 +114,13 @@ new installed base. Existing containers keep their original images until replace
 Named agent sessions stay in the workspace; preserve their files when moving it.
 Per-job conversation snapshots remain available for inspection.
 
+New runs and resume reuse an environment image when its local build inputs and
+installed ASYS bases are unchanged. Changed context contents, names, modes, links
+or base bindings trigger a build; missing cached images are rebuilt. Host cache
+records live under `ASYS_STATE_ROOT/images/environments`. The first launch after
+installing image reuse builds once to record the inputs. Workflow and role edits
+outside the environment do not invalidate its image.
+
 ## Migrate existing projects
 
 1. Move `workers/`, `agents/` and `worlds/` out of the environment into the project

@@ -12,7 +12,7 @@ from asys_runtime.files import timestamp, write_json
 from asys_runtime.permissions import mkdir, shared
 from .lifecycle import ComponentHost, LaunchError, CommandTimeout, Interrupted, RecoveryRequired
 from .human_service import ensure_human
-from .images import build_image
+from .images import cached_environment
 from .config import system_models
 from .options import dcomp_options
 
@@ -173,8 +173,7 @@ class EnvironmentHost(ComponentHost):
         return descriptor
 
     def build_environment(self, environment):
-        self.say(f"Building environment {self.record['environment']} from {environment}")
-        return build_image(self, environment, self.directory / 'environment-image')
+        return cached_environment(self, environment, self.directory / 'environment-image')
 
     def environment_image(self, environment, image_ref):
         if (environment / 'Dockerfile').is_file():
