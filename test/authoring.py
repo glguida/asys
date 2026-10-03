@@ -51,31 +51,24 @@ class AuthoringTests(unittest.TestCase):
             'description: Check schematic connectivity.\n---\nRead resources/rules.txt.\n')
         return source
 
-    def test_add_all_kinds_scaffolds_one_environment_and_preserves_programs(self):
-        self.invoke('workers', 'add', 'agent', 'designer')
-        config = self.config()
-        config['types']['check'] = {'command': ['./programs/check', '--strict'],
-                                    'timeout': 45, 'env': {'CHECK': '1'}}
-        config['egress'] = True
-        (self.environment / 'workers.json').write_text(json.dumps(config))
-        self.invoke('workers', 'add', 'goal', 'build')
-        self.invoke('workers', 'add', 'senate', 'review')
-        self.invoke('workers', 'add', 'swarm', 'search')
-        final = self.config()
-        self.assertEqual(final['types']['check'], config['types']['check'])
-        self.assertTrue(final['egress'])
+    def test_add_all_kinds_creates_project_assets_without_an_environment(self):
+        from asys.packages import compile_bindings
+        for kind, name in [('agent', 'designer'), ('goal', 'build'), ('senate', 'review'), ('swarm', 'search')]:
+            self.invoke('workers', 'add', kind, name)
         self.assertEqual(sorted(list_definitions(self.environment)), ['build', 'designer', 'review', 'search'])
-        for name in ('designer', 'build', 'review', 'search'):
-            self.assertEqual(final['types'][name]['command'], definition_command(name))
-            self.assertNotIn(str(self.environment), ' '.join(final['types'][name]['command']))
-        self.assertEqual((self.environment / 'agents/designer/prompt.md').read_text(), '')
-        self.assertEqual(len(list(self.environment.rglob('Dockerfile'))), 2)
-        self.assertNotIn('mission', load_definition(self.environment, 'search')['config'])
-        self.assertIn('search-step', final['types'])
-        self.assertEqual(final['types']['search-step']['command'],
-            ['/opt/asys/asys-workers/tools/asys-swarm-agent', '--agent', 'search-member'])
-        self.assertTrue((self.environment / 'agents/search-member/prompt.md').is_file())
+        for name in ('Dockerfile', 'component.dcomp', 'workers.json'):
+            self.assertFalse((self.environment / name).exists())
+        config = {'version': 1, 'name': 'programs', 'egress': True, 'types': {
+            'check': {'command': ['./programs/check'], 'timeout': 45}}}
+        compiled = compile_bindings(config, self.environment)
+        self.assertEqual(compiled['types']['check'], config['types']['check'])
+        self.assertTrue(compiled['egress'])
+        self.assertEqual(set(config['types']), {'check'})
+        self.assertEqual(compiled['types']['search-step']['command'],
+            ['/opt/asys/asys-workers/tools/asys-swarm-agent', '--agent', 'search-step'])
+        self.assertTrue((self.environment / 'agents/search-step/prompt.md').is_file())
         self.assertTrue((self.environment / 'worlds/search/view.mjs').is_file())
+        self.assertNotIn('mission', load_definition(self.environment, 'search')['config'])
         completed = subprocess.run([sys.executable, str(self.environment / 'worlds/search/component/evaluate.py')],
             input='{"candidate":{},"problem":{}}', capture_output=True, text=True, check=True)
         self.assertFalse(json.loads(completed.stdout)['accepted'])
@@ -102,26 +95,22 @@ class AuthoringTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Configure this evaluator'):
             world.initialize(definition['config']['world']['settings'], ['a-1', 'a-2'], 0)
 
-    def test_user_definition_and_arbitrary_type_own_builtin_names(self):
+    def test_user_definition_owns_builtin_name_and_programs_stay_in_environment(self):
         self.invoke('workers', 'add', 'agent', 'simple')
-        config = self.config()
-        config['types']['goal'] = {'command': ['./programs/my-goal']}
-        (self.environment / 'workers.json').write_text(json.dumps(config))
-        records = {entry['name']: entry for entry in json.loads(self.invoke('workers', 'list', '--json').stdout)}
+        records = authoring.worker_records(self.environment)
         self.assertNotIn('builtin', records['simple'])
         self.assertFalse(records['simple']['definition']['config'].get('system', False))
-        self.assertEqual(records['goal']['kind'], 'program')
-        self.assertNotIn('builtin', records['goal'])
+        self.assertTrue(records['goal']['builtin'])
+        self.assertNotIn('program', records)
 
-    def test_collision_never_overwrites_definition_prompt_or_program_type(self):
+    def test_collision_never_overwrites_definition_or_prompt(self):
         self.invoke('workers', 'add', 'agent', 'review')
         prompt = self.environment / 'agents/review/prompt.md'
         prompt.write_text('Keep these instructions.\n')
         definition = self.environment / 'workers/review.json'
-        before = definition.read_bytes(), (self.environment / 'workers.json').read_bytes()
+        before = definition.read_bytes()
         self.invoke('workers', 'add', 'goal', 'review', success=False)
-        self.invoke('workers', 'add', 'agent', 'program', success=False)
-        self.assertEqual(before, (definition.read_bytes(), (self.environment / 'workers.json').read_bytes()))
+        self.assertEqual(before, definition.read_bytes())
         self.assertEqual(prompt.read_text(), 'Keep these instructions.\n')
 
     def test_import_validates_kind_and_creates_selected_agent_assets(self):
@@ -132,12 +121,12 @@ class AuthoringTests(unittest.TestCase):
         self.invoke('workers', 'add', 'agent', 'inspect', '--file', source)
         self.assertEqual(load_definition(self.environment, 'inspect'), value)
         self.assertTrue((self.environment / 'agents/inspector/prompt.md').is_file())
-        before = (self.environment / 'workers.json').read_bytes()
+        before = (self.environment / 'workers/inspect.json').read_bytes()
         self.invoke('workers', 'add', 'goal', 'wrong', '--file', source, success=False)
         value['config']['command'] = ['unexpected']
         source.write_text(json.dumps(value))
         self.invoke('workers', 'add', 'agent', 'wrong', '--file', source, success=False)
-        self.assertEqual((self.environment / 'workers.json').read_bytes(), before)
+        self.assertEqual((self.environment / 'workers/inspect.json').read_bytes(), before)
         self.assertFalse((self.environment / 'workers/wrong.json').exists())
 
     def test_definition_validation_rejects_unsafe_or_unusable_configurations(self):
@@ -158,17 +147,17 @@ class AuthoringTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate_definition(value)
 
-    def test_bind_compiles_a_copy_and_preserves_custom_type_settings(self):
+    def test_compile_rejects_collisions_and_preserves_program_settings(self):
+        from asys.packages import compile_bindings
         self.invoke('workers', 'add', 'goal', 'build')
-        config = self.config()
-        config['types']['build']['timeout'] = 600
-        (self.environment / 'workers.json').write_text(json.dumps(config))
-        before = (self.environment / 'workers.json').read_bytes()
-        compiled = bind_definition(self.environment, 'build', write=False)
-        self.assertEqual(compiled['types']['build']['timeout'], 600)
-        self.assertEqual((self.environment / 'workers.json').read_bytes(), before)
-        with self.assertRaisesRegex(ValueError, 'different command'):
-            bind_definition(self.environment, 'program', builtin_definition('goal'), write=False)
+        config = {'version': 1, 'name': 'execution', 'types': {
+            'check': {'command': ['./check'], 'timeout': 600}}}
+        compiled = compile_bindings(config, self.environment)
+        self.assertEqual(compiled['types']['check'], config['types']['check'])
+        self.assertEqual(set(config['types']), {'check'})
+        config['types']['build'] = {'command': ['./other']}
+        with self.assertRaisesRegex(ValueError, 'conflicts'):
+            compile_bindings(config, self.environment)
 
     def test_edit_uses_visual_and_preserves_original_on_invalid_input_or_editor_failure(self):
         self.invoke('workers', 'add', 'goal', 'build')
@@ -184,18 +173,15 @@ class AuthoringTests(unittest.TestCase):
         self.env.update(EDIT_TEXT=json.dumps({'version': 1, 'kind': 'goal', 'config': {'maxAttempts': 7}}), EDITOR_EXIT='0')
         self.invoke('workers', 'edit', 'build')
         self.assertEqual(load_definition(self.environment, 'build')['config']['maxAttempts'], 7)
-        self.assertEqual(self.config()['types']['build']['command'], definition_command('build'))
+        self.assertFalse((self.environment / 'workers.json').exists())
         self.assertFalse(list(path.parent.glob('.*.edit-*')))
 
-    def test_edit_ordinary_program_changes_only_its_specification(self):
+    def test_worker_editor_leaves_environment_programs_to_environment_editor(self):
         ensure_environment(self.environment)
+        before = (self.environment / 'workers.json').read_bytes()
         self.env['EDIT_TEXT'] = json.dumps({'command': ['./programs/task'], 'timeout': 20})
-        self.invoke('workers', 'edit', 'program')
-        self.assertEqual(self.config()['types']['program'], json.loads(self.env['EDIT_TEXT']))
-        self.assertFalse((self.environment / 'workers/program.json').exists())
-        self.env['EDIT_TEXT'] = '{"command": "shell string"}'
         self.invoke('workers', 'edit', 'program', success=False)
-        self.assertEqual(self.config()['types']['program']['timeout'], 20)
+        self.assertEqual((self.environment / 'workers.json').read_bytes(), before)
 
     def test_definition_paths_reject_traversal_and_symlinked_storage(self):
         self.invoke('workers', 'add', 'goal', '../escape', success=False)
@@ -221,10 +207,10 @@ class AuthoringTests(unittest.TestCase):
 
     def test_file_valued_parent_paths_fail_before_creating_assets_or_committing_edits(self):
         self.invoke('workers', 'add', 'goal', 'build')
-        bindings = (self.environment / 'workers.json').read_bytes()
+        bindings = (self.environment / 'workers/build.json').read_bytes()
         (self.environment / 'worlds').write_text('Keep this existing file.')
         self.invoke('workers', 'add', 'swarm', 'search', success=False)
-        self.assertEqual((self.environment / 'workers.json').read_bytes(), bindings)
+        self.assertEqual((self.environment / 'workers/build.json').read_bytes(), bindings)
         self.assertFalse((self.environment / 'agents').exists())
         self.assertFalse((self.environment / 'workers/search.json').exists())
         path = self.environment / 'workers/build.json'
@@ -235,20 +221,18 @@ class AuthoringTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual((self.environment / 'agents').read_text(), 'Also keep this file.')
 
-    def test_failed_swarm_add_rolls_back_assets_and_binding_and_can_be_retried(self):
-        ensure_environment(self.environment)
-        # An existing empty directory is user content too; rollback retains it.
+    def test_failed_swarm_add_rolls_back_assets_and_definition_and_can_be_retried(self):
+        self.environment.mkdir()
         (self.environment / 'agents').mkdir()
-        original = (self.environment / 'workers.json').read_bytes()
         real_json, real_text = authoring.write_json, authoring.write_text_atomic
-        for stage in ('asset', 'binding_before_commit', 'binding_after_commit'):
+        for stage in ('asset', 'definition_before_commit', 'definition_after_commit'):
             with self.subTest(stage=stage):
                 def write_json(path, value, **kwargs):
-                    if Path(path).name == 'workers.json':
-                        if stage == 'binding_after_commit':
+                    if Path(path).name == 'search.json':
+                        if stage == 'definition_after_commit':
                             real_json(path, value, **kwargs)
                         if stage != 'asset':
-                            raise OSError('Injected binding failure')
+                            raise OSError('Injected definition failure')
                     return real_json(path, value, **kwargs)
                 def write_text(path, text, **kwargs):
                     if stage == 'asset' and Path(path).name == 'evaluate.py':
@@ -257,18 +241,16 @@ class AuthoringTests(unittest.TestCase):
                 with mock.patch.object(authoring, 'write_json', write_json), \
                      mock.patch.object(authoring, 'write_text_atomic', write_text), self.assertRaises(OSError):
                     authoring.add_worker(self.environment, 'swarm', 'search')
-                self.assertEqual((self.environment / 'workers.json').read_bytes(), original)
-                self.assertTrue((self.environment / 'agents').is_dir())
                 self.assertEqual(list((self.environment / 'agents').iterdir()), [])
-                for name in ('workers', 'worlds', 'programs'):
+                for name in ('workers', 'worlds', 'programs', 'workers.json'):
                     self.assertFalse((self.environment / name).exists(), name)
         authoring.add_worker(self.environment, 'swarm', 'search')
-        self.assertIn('search', self.config()['types'])
+        self.assertIn('search', list_definitions(self.environment))
 
     def test_failed_agent_edit_restores_definition_and_preserves_existing_assets(self):
         self.invoke('workers', 'add', 'agent', 'review')
         definition = self.environment / 'workers/review.json'
-        original, bindings = definition.read_bytes(), (self.environment / 'workers.json').read_bytes()
+        original = definition.read_bytes()
         prompt = self.environment / 'agents/review/prompt.md'
         prompt.write_text('Existing instructions.')
         self.env['EDIT_TEXT'] = json.dumps({'version': 1, 'kind': 'agent', 'config': {'agent': 'new'}})
@@ -281,7 +263,6 @@ class AuthoringTests(unittest.TestCase):
              self.assertRaises(OSError):
             authoring.edit_worker(self.environment, 'review')
         self.assertEqual(definition.read_bytes(), original)
-        self.assertEqual((self.environment / 'workers.json').read_bytes(), bindings)
         self.assertEqual(prompt.read_text(), 'Existing instructions.')
         self.assertFalse((self.environment / 'agents/new').exists())
 
@@ -341,6 +322,7 @@ class AuthoringTests(unittest.TestCase):
         self.invoke('environment', 'add-skill', source)
 
     def test_dockerfile_import_replaces_only_the_canonical_file(self):
+        ensure_environment(self.environment)
         self.invoke('workers', 'add', 'goal', 'build')
         before = (self.environment / 'workers.json').read_bytes()
         source = self.directory / 'Dockerfile.custom'

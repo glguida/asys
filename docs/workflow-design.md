@@ -1,6 +1,8 @@
 # Workflow files: design
 
-Status: proposal. Replaces nothing yet; BPMN workflows keep working.
+Status: implemented as `workflow/1`. BPMN workflows remain supported. The
+[maintained format reference](../skills/asys-authoring/references/workflow-files.md)
+and [worker/package guide](workers-and-environments.md) describe current authoring.
 
 ## Why
 
@@ -15,8 +17,8 @@ JSON. A workflow file should use that vocabulary directly.
 
 - A workflow is a short YAML file a person can read, review in a diff, and edit
   by hand.
-- Steps name the environment's worker types; the environment decides what each
-  type is (named agent, goal, Senate or swarm; program; human).
+- Steps name project worker definitions (agents, goals, Senates or swarms)
+  or environment programs and Human command bindings.
 - Everything the BPMN workflows do keeps working: sequence, parallel work and
   joins, decisions, revision loops, repeated work over collections, groups,
   calls to other workflows, agent-selected work, message waits, deadlines and
@@ -151,7 +153,7 @@ Every step has exactly one kind key. These keys may appear on any step:
 
 ```yaml
 review:
-  run: reviewer                    # a key of the environment's workers.json types
+  run: reviewer                    # a project worker or environment program
   input: {request: Review the report.}
   args: [--strict]                 # appended to a program command; programs only
   for_each: ${parts}               # optional: one job per item
@@ -263,6 +265,17 @@ Inside `until`, each action's ID is the list of its completed results. Without
 `until` holds, cancelling the coordinator and, unless `sequential`, any running
 actions. The result maps each action to its list of results, plus `report`, the
 coordinator's own result. A failing action fails the step.
+An unhandled action failure cancels the coordinator and sibling actions before
+settling the step, even if the coordinator keeps waiting for a reply. Runtime
+shutdown instead preserves submitted jobs for recovery. Add `on_error` to an
+action only when its handler actually resolves or escalates the failed work.
+
+For agents, a nonempty `exception` is execution failure. A completed negative
+review can return `approved: false` and `exception: null` for a repair branch;
+an unavailable prerequisite preventing its assignment requires an exception.
+`status: blocked` and a prose blocker list do not themselves fail a job. Programs
+must exit nonzero to fail, and an `end` labelled "Blocked" is still a successful
+ending. Gate dependent stages on explicit readiness, published files and versions.
 
 ### `wait`: a message
 
@@ -360,6 +373,15 @@ is submitted, and a result before the next step starts. A job is keyed by
 frame, step and visit, so recovery waits for a recorded job instead of
 submitting it again, and a step that runs again gets a new job. Stopping the
 component never cancels work; it only stops waiting for it.
+
+`asys cancel RUN` requests whole-run cancellation through the existing workflow
+channel and waits for the owning launcher to clean up its components. The engine
+saves the execution checkpoint before aborting unfinished jobs. Ctrl-C during
+ordinary foreground execution requests the same cancellation. Both retain saved
+progress for `asys-run --resume RUN`: completed steps keep their results, while
+interrupted jobs receive replacement IDs. A cancelled checkpoint from an older
+engine can use its retained execution definition when no separate recovery
+checkpoint exists. Completed runs cannot be resumed.
 
 ## Viewer and editor
 

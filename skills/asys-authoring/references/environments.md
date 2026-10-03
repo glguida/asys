@@ -3,33 +3,39 @@
 ## Create an environment
 
 ```sh
-asys-workers add ./env/development agent editor
-asys-workers add ./env/development goal repair
-asys-workers add ./env/development senate review
-asys-workers list ./env/development
+asys-environment init ./env/development
+asys-workers add ./project agent editor
+asys-workers add ./project goal repair
+asys-workers add ./project senate review
+asys-workers list ./project
 ```
 
-The first add creates missing `Dockerfile`, `component.dcomp` and `workers.json`.
-Each worker adds `workers/NAME.json` and its runtime binding. An agent also gets
-`agents/NAME/prompt.md`. Existing names are errors; existing files are preserved.
+Environment initialization creates missing `Dockerfile`, `component.dcomp` and
+`workers.json`. Worker authoring creates project definitions and role assets.
+Existing names are errors; existing files are preserved.
 
 ```text
+project/
+  workflow.yaml
+  workers/editor.json
+  workers/repair.json
+  workers/review.json
+  agents/editor/prompt.md
 env/development/
   Dockerfile
   component.dcomp
   workers.json
   tools.md
-  workers/editor.json
-  workers/repair.json
-  workers/review.json
-  agents/editor/prompt.md
   skills/checking/SKILL.md
+  extensions/shared.mjs
   programs/check.py
 ```
 
-The environment is reusable software. The workspace supplied at execution is
-the project it operates on. Keep generated reports and implementation files out
-of the environment definition unless they are intentionally reusable resources.
+The environment is reusable software. The definitions package holds project
+behavior; it defaults to the workflow directory or standalone workspace and can
+be selected with `--definitions`. The workspace is the existing project the
+workers operate on. Run state snapshots definitions, prompts, worlds and workflow
+extension sources; resume does not reread their authoring files.
 
 ## Package dependencies
 
@@ -84,7 +90,8 @@ outbound network access. Inference RPC does not need worker egress.
 }
 ```
 
-Add named workers with the CLI to preserve these bindings. A command is a string
+Named workers are compiled into a per-run dispatch map alongside these bindings.
+Their names must not collide with environment programs. A command is a string
 array, with task args appended. No shell syntax is interpreted unless the array
 explicitly invokes a shell. Optional `env` supplies environment variables and
 `timeout` is the whole-program limit in seconds. A relative executable containing
@@ -121,19 +128,35 @@ native input object rather than forcing every program through agent semantics.
 ## Agent knowledge and extensions
 
 Put stable responsibilities, file ownership and reporting conventions in
-`agents/NAME/prompt.md`. Put the current assignment and feedback in `request`.
+`PROJECT/agents/NAME/prompt.md`. Put the current assignment and feedback in `request`.
 Optional `memory.md` contains deliberately retained knowledge; ordinary execution
 does not promote its own lessons into that file.
 
 ```sh
 asys-environment add-skill ./env/development ./skills/checking
-asys-environment edit ./env/development agents/editor/prompt.md
+asys-environment edit ./env/development tools.md
 asys-environment dockerfile ./env/development ./Dockerfile
-asys-workers edit ./env/development editor
+asys-workers edit ./project editor
 ```
 
 Skill import copies the complete directory, including references and assets.
-Shared skills live in `skills/`; agent-specific skills can live under
-`agents/NAME/skills/`. Extensions live in `extensions/` or
-`agents/NAME/extensions/`; package their dependencies in the image. Extensions
+Shared skills live in `ENVIRONMENT/skills/`; shared extensions live in
+`ENVIRONMENT/extensions/`. Package their dependencies in the environment image.
+Workflows can declare additional extension packages for selected workers; see
+[workflow extensions](workflow-files.md#worker-packages-and-extensions). Extensions
 add callable tools or behavior; documenting a tool does not implement it.
+
+## Migrate an environment containing worker definitions
+
+Move named `workers/`, role `agents/` and swarm `worlds/` into the project beside
+the root workflow. Remove their `--definition` bindings from the environment's
+`workers.json`, preserving program and Human commands. Keep skills, shared
+extensions and installed software in the environment. Use `--definitions` when
+the desired package differs from the default workflow directory or workspace.
+
+Remove extensions that only wrap the old coordinator action adapter: action
+tools are automatic. Workflow-specific Pi tools can be declared under YAML
+`extensions`, with local sources and locked dependencies. Check the root workflow
+against the environment. New runs snapshot these definitions and requirements;
+resume and upgrade retain saved definitions. Rebuild changed execution images,
+install using the original prefix, and deliberately refresh exported skill copies.

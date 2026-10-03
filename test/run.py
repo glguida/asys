@@ -201,20 +201,22 @@ class RunTests(unittest.TestCase):
 
     def test_named_definition_is_snapshotted_and_preserves_other_bindings(self):
         definition = {'version': 1, 'kind': 'goal', 'config': {'maxAttempts': 2}}
-        (self.environment / 'workers').mkdir()
-        (self.environment / 'workers/repair.json').write_text(json.dumps(definition))
-        bind_definition(self.environment, 'repair', definition)
+        (self.workspace / 'workers').mkdir()
+        (self.workspace / 'workers/repair.json').write_text(json.dumps(definition))
         launcher = self.launcher('repair', '--model', 'fixture/model', '-L', 'human=-')
         self.execute(launcher)
         config = json.loads(launcher.overlay.read_text())
         self.assertEqual(set(config['types']), {'writer', 'other', 'repair'})
-        self.assertEqual(config['types']['repair']['command'][-1], '/opt/asys/environment/.asys-run/repair.json')
+        self.assertEqual(config['types']['repair']['command'][-1], '/opt/asys/definitions/workers/repair.json')
         self.assertEqual(json.loads(launcher.builtin_file.read_text()), definition)
         self.assertEqual(launcher.queue.request(launcher.job_id)['args'], ['--model', 'fixture/model'])
         self.assertEqual(launcher.record['worker_kind'], 'goal')
         self.assertEqual(launcher.record['links']['human'], '-')
         self.assertIn('input asys.human.v1.Human human', (launcher.directory / 'environment/component.dcomp').read_text())
-        self.assertTrue(human_workers(self.environment, json.loads((self.environment / 'workers.json').read_text())))
+        self.assertTrue(human_workers(launcher.directory / 'definitions', config))
+        self.assertFalse((self.environment / 'workers').exists())
+        self.assertEqual(launcher.record['definitions_directory'], str(self.workspace))
+        self.assertIn(f'{launcher.directory / "definitions"},/opt/asys/definitions,ro', launcher.launch_arguments)
 
     def test_builtin_and_explicit_model_need_no_source_or_settings_changes(self):
         state = self.root / 'state'

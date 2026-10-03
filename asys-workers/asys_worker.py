@@ -1,6 +1,8 @@
 """Dispatch a named environment worker through the ordinary job contract."""
 import argparse
+from contextlib import contextmanager
 from copy import deepcopy
+import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -31,6 +33,27 @@ def persist(path, value):
         write_json(path, value)
 
 
+@contextmanager
+def session_lock(environment):
+    """Keep an opted-in conversation under one writer, including across exec."""
+    session = environment.get('ASYS_SESSION_FILE')
+    if session is None:
+        yield
+        return
+    path = Path(session)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(path.with_suffix('.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError(f'Agent session is already active: {path.parent.name}') from error
+        os.set_inheritable(fd, True)
+        yield
+    finally:
+        os.close(fd)
+
+
 def prepare(definition, payload, environment, *, model=None, definition_path=None):
     definition = validate_definition(definition, environment=environment['ASYS_ENVIRONMENT_DIR'])
     if (not isinstance(payload, dict) or set(payload) - {'request', 'parameters'}
@@ -41,25 +64,32 @@ def prepare(definition, payload, environment, *, model=None, definition_path=Non
     if not isinstance(parameters, dict):
         raise ValueError('Worker parameters must be an object')
     kind, config = definition['kind'], deepcopy(definition['config'])
-    allowed = {'agent': {'maxSteps'}, 'goal': {'maxAttempts'}, 'senate': set(), 'swarm': set()}[kind]
+    allowed = {'agent': {'maxSteps', 'session'}, 'goal': {'maxAttempts'}, 'senate': set(), 'swarm': set()}[kind]
     if set(parameters) - allowed:
         raise ValueError(f'Unsupported {kind} parameter(s): {", ".join(sorted(set(parameters) - allowed))}')
     for key, value in parameters.items():
+        if key == 'session':
+            validate_name('agent session', value)
+            continue
         if type(value) is not int or not 1 <= value <= 2147483647:
             raise ValueError(f'parameters.{key} must be a positive integer at most 2147483647')
     config.update(parameters)
+    configured_model = config.pop('model', None)
     if model is not None and (not isinstance(model, str) or not model.strip() or '\0' in model):
         raise ValueError('--model must be nonempty text without NUL')
     directory = Path(environment['ASYS_JOB_DIR']).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     env = dict(environment)
+    env.pop('ASYS_SESSION_FILE', None)
+    env['ASYS_WORKERS_DIR'] = env.get('ASYS_DEFINITIONS_DIR', env['ASYS_ENVIRONMENT_DIR'])
     command = [str(TOOLS / f'asys-{kind}')]
     metadata = {'version': 1, 'kind': kind, 'definition': str(definition_path) if definition_path else None}
     if kind == 'agent':
-        # Named definitions select agent assets from the primary environment,
-        # independently of the runtime's command configuration directory.
-        env['ASYS_WORKERS_DIR'] = env['ASYS_ENVIRONMENT_DIR']
         adapted = {'prompt': payload['request']}
+        if 'session' in parameters:
+            workspace = Path(environment['ASYS_WORKSPACE']).resolve()
+            env['ASYS_SESSION_FILE'] = str(workspace / '.asys' / 'sessions' / config['agent'] / parameters['session'] / 'session.jsonl')
+            metadata['session'] = parameters['session']
         if 'maxSteps' in config:
             adapted['maxSteps'] = config['maxSteps']
         command += ['--agent', config['agent']]
@@ -90,7 +120,7 @@ def prepare(definition, payload, environment, *, model=None, definition_path=Non
                       else binding.get('view'))
         if generation is not None:
             metadata['world_view'] = generation
-    selected_model = model if model is not None else config.get('model')
+    selected_model = model if model is not None else configured_model
     if selected_model is not None:
         if kind == 'swarm':
             model_path = directory / 'worker-models.json'
@@ -122,7 +152,8 @@ def main(argv=None, *, environment=None):
                                        environment, model=args.model, definition_path=args.definition)
         # Replace the dispatcher: the selected algorithm remains the one outer
         # runtime process and receives its usual cancellation signals directly.
-        os.execvpe(command[0], command, environment)
+        with session_lock(environment):
+            os.execvpe(command[0], command, environment)
     except Exception as error:
         result = {'final': str(error) or 'Worker definition could not run.',
                   'exception': f'{type(error).__name__}: {error}'}

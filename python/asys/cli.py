@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 from .config import list_system_models, set_system_model
+from .cancel import cancel
 from .lifecycle import LaunchError
 from .monitor import top
 from .overview import overview
@@ -27,7 +28,7 @@ def check_workflow(args):
     from . import flow
     problems = []
     workflow = flow.load_all(args.file, problems)
-    problems += flow.check(workflow, args.environment)
+    problems += flow.check(workflow, args.environment, args.definitions)
     if args.json:
         print(json.dumps(problems, indent=2))
     else:
@@ -47,7 +48,7 @@ def resolve_workflow(args):
     from . import flow
     problems = []
     workflow = flow.load_all(args.file, problems)
-    for problem in problems + flow.check(workflow, args.environment):
+    for problem in problems + flow.check(workflow, args.environment, args.definitions):
         print(problem, file=sys.stderr)
     print(json.dumps(flow.resolved(workflow)))
 
@@ -122,6 +123,11 @@ def validate_logs(parser, args):
         args.lines = 50
 
 
+def validate_cancel(parser, args):
+    if not 0 < args.timeout < float('inf'):
+        parser.error('--timeout must be a positive finite number')
+
+
 def arguments(argv):
     parser = argparse.ArgumentParser(prog='asys', allow_abbrev=False,
         description='Configure asys, update shared services, and inspect runs and jobs.')
@@ -157,6 +163,7 @@ def arguments(argv):
                           default=os.environ.get('ASYS_ENVIRONMENT_DIR') or None,
                           help='also check worker types, program arguments and human forms against this environment '
                                '(default: $ASYS_ENVIRONMENT_DIR)')
+    checking.add_argument('--definitions', type=Path, metavar='DIRECTORY', help='project worker package (default: workflow directory)')
     checking.add_argument('--json', action='store_true', help='print problems as a JSON list')
     add_command(operations, 'serve', serve_workflows,
                 'Edit workflows through JSON requests on stdin, one per line (used by viewers)')
@@ -166,6 +173,7 @@ def arguments(argv):
     resolving.add_argument('--environment', type=Path, metavar='DIRECTORY',
                            default=os.environ.get('ASYS_ENVIRONMENT_DIR') or None,
                            help='report problems against this environment (default: $ASYS_ENVIRONMENT_DIR)')
+    resolving.add_argument('--definitions', type=Path, metavar='DIRECTORY', help='project worker package (default: workflow directory)')
     converting = add_command(operations, 'convert', convert_workflow,
                              'Write the workflow file a BPMN process corresponds to')
     converting.add_argument('file', type=Path, metavar='FILE.bpmn')
@@ -197,6 +205,13 @@ def arguments(argv):
     ps.add_argument('--json', action='store_true', help='print structured run and job status')
 
     run_help = 'run ID or unique prefix, latest, or a saved run directory'
+    stopping = add_command(commands, 'cancel', cancel, 'Stop a whole run, retaining saved workflow progress',
+                           parents=[state], validate=validate_cancel)
+    stopping.add_argument('run', metavar='RUN', help=run_help)
+    stopping.add_argument('--timeout', type=float, default=30, metavar='SECONDS',
+                          help='wait for run cleanup (default: 30 seconds)')
+    stopping.add_argument('--json', action='store_true', help='print the stopped run status as JSON')
+
     inspect = add_command(commands, 'status', system_or_run_status,
                           "Show whether the system and its services are running, or one run's jobs and errors",
                           parents=[state])

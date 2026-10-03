@@ -13,18 +13,21 @@ installed bundle:
 asys_authoring_dir=$(asys skill --name asys-authoring)
 cp -R "$asys_authoring_dir/assets/team" ./report-team
 mkdir -p ./report-workspace
-asys workflow check ./report-team/workflow.yaml --environment ./report-team/env/dummy
+asys workflow check ./report-team/workflow.yaml --environment ./report-team/env/dummy \
+  --definitions ./report-team/env/dummy
 asys-run ./report-team/env/dummy ./report-team/workflow.yaml \
+  --definitions ./report-team/env/dummy \
   --input ./report-team/request.md --workspace ./report-workspace
 asys status latest
 ```
 
 The deterministic environment deliberately omits Evidence on its first report,
-rejects it, revises it, checks the artifact again and accepts. It uses real
-program jobs without inference. Its checks establish shared-file handoff and
+rejects it, revises it, checks the artifact again and accepts. Select the dummy directory as the definitions package to exercise the program
+fixtures; model execution uses the project definitions beside the workflow. It
+uses real program jobs without inference. Its checks establish shared-file handoff and
 revision routing, not model quality.
 
-For model execution, configure the definitions under `team/env/agents/workers/`
+For model execution, configure the definitions under `team/workers/`
 with exported model IDs and start inference. Run the same workflow in a fresh
 workspace with the agents environment. Adapt its prompts, deliverables and checks
 to the real project before treating it as a production team.

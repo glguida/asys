@@ -25,6 +25,7 @@ class ArgumentTests(unittest.TestCase):
     def test_root_can_precede_follow_or_interrupt_command_arguments(self):
         for command in [
             ['update'], ['ps', '--json'], ['status', 'latest', '--json'],
+            ['cancel', 'latest', '--json'],
             ['logs', 'latest', 'worker', '--stream', 'stderr'], ['top', 'latest'],
             ['system-model', 'set', 'simple', 'provider/model'],
             ['system-model', 'list', '--json'],
@@ -42,7 +43,7 @@ class ArgumentTests(unittest.TestCase):
 
     def test_default_root_is_the_system_root_for_every_command(self):
         with patch.dict(os.environ, {'ASYS_STATE_ROOT': '/selected/state'}):
-            for command in [['update'], ['system-model', 'list']]:
+            for command in [['update'], ['system-model', 'list'], ['cancel', 'latest']]:
                 self.assertEqual(arguments(command).root, Path('/selected/state'))
             for command in ['ps', 'status', 'logs', 'top']:
                 self.assertEqual(arguments([command]).root, Path('/selected/state'))
@@ -96,6 +97,7 @@ class ArgumentTests(unittest.TestCase):
             ['logs', '--lines', '-1'], ['logs', 'latest', 'worker', '--source', 'events'],
             ['logs', '--stream', 'stdout', '--source', 'run'], ['ps', 'unexpected'],
             ['status', '--js'], ['--roo', '/state', 'ps'], ['update', '--json'],
+            ['cancel'], ['cancel', 'latest', '--timeout', '0'], ['cancel', 'latest', '--timeout', 'nan'],
         ]
         for argv in cases:
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), \
@@ -107,6 +109,7 @@ class ArgumentTests(unittest.TestCase):
         for argv, usage in [
             ([], 'usage: asys '), (['--help'], 'usage: asys '),
             (['logs', '--help'], 'usage: asys logs '),
+            (['cancel', '--help'], 'usage: asys cancel '),
             (['system-model', '--help'], 'usage: asys system-model '),
             (['system-model', 'set', '--help'], 'usage: asys system-model set '),
             (['system-model', 'list', '--help'], 'usage: asys system-model list '),

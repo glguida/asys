@@ -144,12 +144,15 @@ def _image(host, package, component, directory, reference):
 
 def prepare_worlds(host, environment, config):
     from .world_packages import deployment_settings, resolve_package
-    definitions = swarm_definitions(environment, config, getattr(host, 'worker_definition', None),
+    definitions_root = host.directory / 'definitions'
+    if not definitions_root.is_dir():
+        definitions_root = environment
+    definitions = swarm_definitions(definitions_root, config, getattr(host, 'worker_definition', None),
                                     getattr(host.args, 'worker', None))
     # Resolve all references before builds or replacing saved binding metadata.
     packages = {value['config']['world']['package']: None for value in definitions.values()}
     for reference in packages:
-        packages[reference] = resolve_package(environment, reference)
+        packages[reference] = resolve_package(definitions_root, reference)
     bindings = {'version': 1, 'packages': {}}
     path = state_path(host.directory, 'world-bindings.json')
     previous = read_json(path) if path.exists() else None

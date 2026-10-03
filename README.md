@@ -15,7 +15,7 @@ afterwards what was done and why.
   and it asks a person when it is blocked.
 - Human steps are typed questions that the workflow waits for, answered from a
   terminal.
-- A failed workflow resumes from its checkpoint; a running one can move onto newly
+- A stopped or failed workflow resumes from its checkpoint; a running one can move onto newly
   installed code without repeating finished work.
 - Models come through [Pi](https://github.com/earendil-works/pi) behind one shared
   gateway, which keeps the credentials; agents never see them.
@@ -83,10 +83,11 @@ asys-inference models
 asys system-model set simple work/gpt-6.1-sol
 ```
 
-Create an environment with a goal worker and give it a task on a project:
+Create a software environment and a project worker, then give it a task:
 
 ```sh
-asys-workers add ./env/development goal repair
+asys-environment init ./env/development
+asys-workers add ./project goal repair
 asys-run ./env/development repair "Fix the reported bug and independently verify the result" \
   --workspace ./project
 asys dashboard
@@ -95,7 +96,7 @@ asys dashboard
 A workflow uses the same environment with a request file:
 
 ```sh
-asys-run ./env/development ./workflow.yaml --input request.md --workspace ./project
+asys-run ./env/development ./project/workflow.yaml --input request.md --workspace ./project
 ```
 
 Human steps are answered from another terminal with `asys-human-prompt`.
@@ -114,10 +115,14 @@ asys top                    # live runs, jobs and transcripts
 asys status latest          # one run's jobs, results and errors
 asys logs latest            # saved output, or one job's worker output
 asys dashboard              # workflow maps, transcripts, Senates and swarm worlds
-asys-run --resume RUN       # restart the failed stage of a workflow
+asys cancel RUN             # stop the whole run and retain its saved progress
+asys-run --resume RUN       # continue a stopped or failed workflow
 ```
 
 `RUN` is a run ID from `asys ps`, any unique prefix of it, or `latest`.
+Cancellation stops unfinished jobs and cleans up the run's owned components.
+Resume retains completed steps and project files and retries interrupted jobs
+with new IDs. Use the same state root for both commands.
 
 ## 05 · Updating
 
@@ -155,15 +160,20 @@ prompt, so it is clear which setup a command affects. See
 ## 07 · Authoring
 
 ```sh
-asys-workers add ./env/development agent editor
-asys-workers add ./env/development senate review
-asys-workers add ./env/development swarm search
+asys-workers add ./project agent editor
+asys-workers add ./project senate review
+asys-workers add ./project swarm search
 asys-environment add-skill ./env/development ./skills/checking
 asys dashboard --design ./my-design
 ```
 
-An **environment** packages tools, prompts, skills and worker definitions, and
-one environment can serve many workflows. Two portable skills ship with every
+An **environment** packages skills, shared extensions and programs through its
+Dockerfile. Worker definitions, role prompts and worlds live with project
+workflows. `--definitions DIRECTORY` selects that package; it defaults to the
+workflow directory or the standalone worker's workspace. Workflows can also
+declare local extension packages to install for selected workers. Opt-in named agent sessions preserve team members' working context across jobs;
+workflow action tools carry requests and replies. Read the
+[package and migration guide](docs/workers-and-environments.md). Two portable skills ship with every
 installation and teach an agent to operate and author asys:
 [asys](skills/asys/SKILL.md) and [asys-authoring](skills/asys-authoring/SKILL.md);
 export them with `asys skill DEST`. The dashboard's look is a separate

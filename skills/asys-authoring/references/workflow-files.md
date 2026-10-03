@@ -1,8 +1,9 @@
 # Workflow files
 
 A workflow file is YAML (`asys: workflow/1`) whose steps name the worker types
-of the selected environment. It holds no code: programs are commands the
-environment declares in `workers.json`, and a step names them. Write new
+from its project definitions and the selected environment's programs. Programs
+are commands the environment declares in `workers.json`; steps name those
+programs or project workers. Write new
 workflows this way; BPMN files still run on the BPMN engine while both formats
 are supported.
 
@@ -14,7 +15,7 @@ name: Deliver a verified change
 start: deliver
 steps:
   deliver:
-    run: goal                      # a key of the environment's workers.json types
+    run: goal                      # a project worker in workers/goal.json
     input: {request: "${request}"}
     next: done
   done: {end: Delivered}
@@ -107,3 +108,48 @@ conditional events and inclusive gateways have no equivalent. Notes report
 approximations, such as a job without `input`, which BPMN gave all variables
 and the file gives `{request}`. Check the result with
 `asys workflow check --environment`.
+
+## Worker packages and extensions
+
+Named definitions live in `workers/NAME.json` beside the root workflow, with
+role instructions in `agents/NAME/` and swarm rules in `worlds/`. To use a package
+elsewhere, supply `--definitions DIRECTORY` to `asys-run` or `asys workflow check`.
+The environment contains program bindings, skills, shared extensions and its
+Docker setup. Conflicting worker and program names are errors.
+
+A workflow can install local Pi extension packages for selected workers:
+
+```yaml
+extensions:
+  contract_checks:
+    source: ./extensions/contract-checks
+    entry: index.mjs                # optional; this is the default
+    workers: [implementer, reviewer]
+```
+
+`source` resolves relative to the file declaring it, including called files.
+A directory contains the entry module, helper files and optional `package.json`
+and `package-lock.json`. A single `.mjs`, `.js`, `.cjs` or `.ts` file is also
+accepted as `source`; use a directory when it imports local helpers. Dependencies
+require a lock file. Run preparation snapshots sources and installs locked
+production dependencies with `npm ci --omit=dev` in an image derived from the
+selected environment. Npm installation follows the package's normal lifecycle
+scripts. Sources must contain regular files and directories; local symlinks are
+rejected. There is no Git URL or extension registry resolver.
+
+The declaration affects jobs of those workers in that workflow file. A called
+workflow declares its own requirements; its extensions do not affect the caller.
+These Pi extensions apply to agents, goals and Senate sessions. Swarm members use
+a bounded inference interface rather than Pi, so Pi extension declarations do
+not apply to them. Shared environment extensions still load independently.
+
+Resume and upgrade use saved worker definitions, role assets, worlds and workflow
+extension sources. They do not install a changed authoring package implicitly.
+Upgrade may rebuild environment programs on the currently installed base.
+`choose` coordinator action tools are supplied automatically and need no
+extension declaration or wrapper module.
+
+For continuing members, `run.input.parameters.session` and
+`choose.input.parameters.session` select an agent conversation by stable key.
+Action tools carry requests and replies; a session preserves private working
+context. See [communication and continuity](advanced-workflows.md#communication-and-continuity).

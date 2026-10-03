@@ -12,6 +12,10 @@ const cli = fileURLToPath(new URL('../tools/asys', import.meta.url));
 const launcher = fileURLToPath(new URL('../tools/asys-run', import.meta.url));
 const json = (path, value) => writeFile(path, JSON.stringify(value));
 
+test('whole-run cancellation preserves saved progress and uses existing execution controls', async () => {
+  await exec('python3', [fileURLToPath(new URL('./cancel.py', import.meta.url))]);
+});
+
 test('dashboard observes nested worlds, replays durable frames, and scopes controls', async () => {
   await exec('python3', [fileURLToPath(new URL('./dashboard.py', import.meta.url))]);
 });
@@ -22,6 +26,10 @@ test('named workers share the ordinary queue, workspace, and host status', async
 
 test('host launchers provision isolated world components before workers and preserve saved views', async () => {
   await exec('python3', [fileURLToPath(new URL('./world_host.py', import.meta.url))]);
+});
+
+test('project packages snapshot workers and scope workflow extensions independently of environments', async () => {
+  await exec('python3', [fileURLToPath(new URL('./packages.py', import.meta.url))]);
 });
 
 test('environment and worker authoring preserve validated configuration', async () => {

@@ -33,7 +33,7 @@ export async function senate({ job, argv, env, signal }, { executeAgent = agent,
   const config = senateConfig(input.senate, values.model, env);
   const participants = [config.princeps, ...config.senators].map((participant, index) => {
     const base = participant.agent === null ? systemAgentDefinition(env.ASYS_ENVIRONMENT_DIR, 'simple')
-      : agentDefinition(env.ASYS_ENVIRONMENT_DIR, participant.agent);
+      : agentDefinition(env.ASYS_ENVIRONMENT_DIR, participant.agent, env.ASYS_DEFINITIONS_DIR ?? env.ASYS_ENVIRONMENT_DIR);
     const prompt = [base.prompt, `Senate participant: ${participant.name}.`, participant.prompt].filter(Boolean).join('\n\n');
     return { ...participant, id: index === 0 ? 'princeps' : `senator-${index}`,
       definition: { ...base, prompt, promptHash: createHash('sha256').update(prompt).digest('hex') } };

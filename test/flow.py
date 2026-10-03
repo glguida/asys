@@ -7,7 +7,7 @@ import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / '.host-deps'), str(ROOT / 'python'), str(ROOT / 'asys-runtime')]
+sys.path[:0] = [str(ROOT / '.host-deps'), str(ROOT / 'python'), str(ROOT / 'asys-runtime'), str(ROOT / 'asys-workers')]
 from asys import flow
 from asys.worker_definitions import definition_command
 
@@ -428,7 +428,7 @@ class ConvertTests(unittest.TestCase):
             path = Path(directory) / 'workflow.yaml'
             path.write_text(text)
             workflow = flow.load_all(path)
-            self.assertEqual([str(p) for p in flow.check(workflow, Path(directory) / 'example/environment')], [])
+            self.assertEqual([str(p) for p in flow.check(workflow, Path(directory) / 'example/environment', Path(directory) / 'example')], [])
         steps = workflow.data['steps']
         self.assertEqual(list(steps['fork']['parallel']), ['global_search', 'local_search', 'implement'])
         self.assertEqual(steps['fork']['join'], 'evidence')

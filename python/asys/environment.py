@@ -158,15 +158,16 @@ def arguments(argv):
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog='Examples:\n  asys-environment add-skill ./env/development ./skills/checking\n'
                '  asys-environment dockerfile ./env/development ./Dockerfile\n'
-               '  asys-environment edit ./env/development agents/editor/prompt.md\n\n'
+               '  asys-environment edit ./env/development tools.md\n\n'
                'ENVIRONMENT contains Dockerfile, component.dcomp and workers.json.\n'
-               'Use asys-workers add ENVIRONMENT KIND NAME to create named workers.\n'
+               'Use asys-workers add PROJECT KIND NAME to create named workers.\n'
                'These commands edit source files; they do not start a run.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND', title='commands')
     def command(name, summary, detail):
         result = commands.add_parser(name, help=summary, description=detail, allow_abbrev=False)
         result.add_argument('environment', type=Path, metavar='ENVIRONMENT', help='worker environment directory')
         return result
+    command('init', 'Create an environment', 'Create missing Dockerfile, component.dcomp and program bindings; preserve existing files.')
     skill = command('add-skill', 'Import a complete skill directory',
         'Validate SKILL.md and copy the entire skill, including references and assets, into '
         'ENVIRONMENT/skills/NAME. Existing skills are not overwritten. Missing environment files are created.')
@@ -186,7 +187,10 @@ def arguments(argv):
 def main(argv=None):
     args = arguments(sys.argv[1:] if argv is None else argv)
     try:
-        if args.command == 'add-skill':
+        if args.command == 'init':
+            with authoring_lock(args.environment):
+                print(ensure_environment(args.environment))
+        elif args.command == 'add-skill':
             print(add_skill(args.environment, args.source))
         elif args.command == 'dockerfile':
             print(import_dockerfile(args.environment, args.source))

@@ -33,9 +33,11 @@ export async function agent({ job, argv, env, signal }, { provider = providerCli
   if (values['system-agent'] && values.agent !== 'simple') throw new Error('Only simple is a built-in agent');
   const definition = suppliedDefinition ?? (values['system-agent']
     ? systemAgentDefinition(env.ASYS_ENVIRONMENT_DIR, values.agent)
-    : agentDefinition(env.ASYS_ENVIRONMENT_DIR, values.agent, env.ASYS_WORKERS_DIR));
+    : agentDefinition(env.ASYS_ENVIRONMENT_DIR, values.agent, env.ASYS_DEFINITIONS_DIR ?? env.ASYS_WORKERS_DIR));
   return runAgent({ config, job: state, workspace: job.workspace,
-    jobDirectory: job.directory, definition, sessionFile, extensionPaths: (values.extension ?? []).map(path => resolve(definition.workersDirectory, path)),
+    jobDirectory: job.directory, definition, sessionFile: sessionFile ?? env.ASYS_SESSION_FILE, requestFile: env.ASYS_REQUEST,
+    actionsDirectory: env.ASYS_JOB_DIR ?? job.directory,
+    extensionPaths: (values.extension ?? []).map(path => resolve(definition.workersDirectory, path)),
     signal, provider,
     save: () => writeJSON(transcript, state),
     event: event ?? ((type, data) => console.log(JSON.stringify({ type, time: new Date().toISOString(), ...data }))),

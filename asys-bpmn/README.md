@@ -1,11 +1,12 @@
 # Workflow component
 
-The BPMN component coordinates ordinary jobs in a selected environment. It
+The workflow component runs YAML workflow files and supported BPMN workflows
+through ordinary jobs in a selected environment and project definitions package. It
 supports branching, parallel work, revision loops, Human decisions and explicit
 recovery. Launch every workflow through the shared `asys-run` command:
 
 ```sh
-asys-run ./env/development ./workflow.bpmn --input request.md --workspace ./project
+asys-run ./env/development ./workflow.yaml --input request.md --workspace ./project
 asys-run --resume RUN
 asys-run --upgrade RUN
 asys status RUN
@@ -22,7 +23,7 @@ workspace defaults to the current directory. Run state is separate from both.
 
 Use the [authoring guide](AUTHORING.md) and the portable
 [asys-authoring skill](../skills/asys-authoring/SKILL.md). A bound task selects an
-exact `workers.json.types` key. Named agentic workers receive
+project worker name or environment program key. Named agentic workers receive
 `{request: request}`; programs and Human tasks receive their native JSON input.
 The worker kind comes from its definition, not the BPMN task's visual type.
 
@@ -35,7 +36,9 @@ two swarms, a goal, a program, a Senate and Human acceptance or revision.
 
 Each run owns a workflow component and workers component. Referenced worlds are
 prepared separately before jobs start. Jobs share the actual workspace and get
-separate evidence directories. Runtime executes them; BPMN controls ordering.
+separate evidence directories. Runtime executes them; the workflow controls ordering. Definitions, agent assets,
+worlds and YAML extension sources are saved with the run; calls retain their
+declaring file's extension scope.
 Parallel writers should own distinct files and join before consuming results.
 
 A negative review is an ordinary successful result. Route it through a gateway.
@@ -44,8 +47,9 @@ appropriate boundary event or let the run fail. The graph and conditions must
 express acceptance, revision and stopping explicitly.
 
 `asys-run --resume RUN` loads the saved run, rebuilds its selected environment,
-and retries interrupted or failed work in fresh jobs. It retains the workspace,
-completed results and execution evidence. Do not supply a new workflow,
+and retries interrupted or failed work in new jobs. Agent conversations start
+fresh unless `parameters.session` selects a durable workspace session. It retains the workspace,
+completed results and execution evidence, including opted-in session files. Do not supply a new workflow,
 environment, workspace or model during resume. Checkpoint engine compatibility
 is checked before recovery. Resume is not a general migration between versions;
 `asys-run --upgrade RUN` moves a running workflow onto newly installed code. See

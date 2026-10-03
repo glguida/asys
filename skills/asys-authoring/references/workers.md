@@ -2,7 +2,7 @@
 
 Every named definition is a version-1 JSON object with `kind`, `config`, and an
 optional `description`. Its filename supplies the worker name. `asys-workers
-add ENVIRONMENT KIND NAME --file FILE` validates and imports a complete definition.
+add PROJECT KIND NAME --file FILE` validates and imports a complete definition.
 Imported assets must be supplied separately; swarm import does not scaffold a world.
 
 Standalone runs and workflow bindings use the same input:
@@ -13,7 +13,10 @@ Standalone runs and workflow bindings use the same input:
 
 The built-in `simple` and `goal` are available for standalone runs without source
 mutations. An environment definition or ordinary command with the same name takes
-precedence. Workflow types must be explicitly declared in `workers.json`.
+precedence. Other workflow worker names come from project `workers/NAME.json`
+files or environment program bindings. The root workflow directory is the default
+definitions package; `--definitions DIRECTORY` selects another. Named workers
+and environment programs must have distinct names.
 
 ## Agent
 
@@ -30,6 +33,34 @@ precedence. Workflow types must be explicitly declared in `workers.json`.
 an exported model ID. Otherwise the `simple` system-model default applies.
 `system: true` is supported only with `agent: "simple"` for the bundled prompt.
 `parameters.maxSteps` overrides the definition's positive step limit for one job.
+
+`parameters.session` opts an agent job into a named conversation. Reuse the same
+session name for later assignments to that agent in the same workspace; different
+agents and session names have separate histories. Names use the ordinary asys
+name syntax (1–128 letters, digits, dots, underscores or hyphens, starting with
+a letter or digit). Scope uses the selected agent asset name, session name and
+workspace; worker aliases selecting the same agent and session share its history.
+Sessions live in `.asys/sessions/AGENT/NAME/session.jsonl` in the
+workspace, retain tool observations and compacted context, and reject concurrent
+writers. An overlapping job fails with an active-session error; serialize work
+for each member. Omitting the parameter keeps the job fresh. Keep independent
+reviewers fresh when retained author context would compromise their assignment. For example:
+
+```yaml
+repair:
+  run: surgeon
+  input:
+    request: "Repair the component using the new test findings."
+    parameters: {session: '${subsystem.team_id}'}
+```
+
+Session continuity retains private working context; it does not deliver peer
+messages. Workflow `start_action` and `wait_action` carry requests and replies.
+Shared, versioned records carry team knowledge and handoffs between conversations.
+Per-job `agent.json` snapshots remain inspectable. Resume and upgrade reuse the
+workspace session files; preserve `.asys/sessions/` when moving the workspace.
+The goal implementer and Senate participants use the same Pi session mechanism
+with controller-owned session files. Their continuation policies are unchanged.
 
 An agent reports a JSON object with nonempty `final` and `exception: null` or a
 nonempty blocker. Request any additional fields needed downstream, including
@@ -95,7 +126,7 @@ others, separately from their name and the current assignment. For example:
 The paragraph is included in that participant's instructions throughout the
 discussion. The princeps accepts the same field. Combine the character with a
 concrete professional responsibility; do not replace the task's acceptance
-criteria with a persona. Use `agent` to reuse a larger environment definition.
+criteria with a persona. Use `agent` to reuse project role assets.
 
 Participant names must be unique. Each may supply `prompt`, `agent` assets and
 `model`. The princeps senatus coordinates; the configured name remains Marcus
@@ -107,10 +138,10 @@ and phases remain inspectable separately.
 ## Swarm
 
 ```sh
-asys-workers add ./env/research swarm search
+asys-workers add ./project swarm search
 ```
 
-The starter creates a named swarm, `search-step` member command, member prompt,
+The starter creates a named swarm, `search-step` member prompt,
 and `worlds/search/` package. Configure its evaluator and world settings before
 running. The initial evaluator deliberately rejects unconfigured work.
 
@@ -131,6 +162,11 @@ The run request becomes the mission. Member commands execute observations and
 return actions and private memory. The separate world component determines
 admissibility, transitions and measured success. Reaching a turn or decision
 limit does not establish the objective was achieved. Read evaluation metrics.
+
+World package paths resolve relative to the definitions package, not the environment.
+Asys creates the member command binding when preparing the run. An environment
+program may also supply an explicitly configured member type. Optional `config.model`
+selects the swarm member model.
 
 Named swarm definitions use `world.package`; runtime channels are assigned per
 job. Neither `world.command` nor host module imports belong in this definition.

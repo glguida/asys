@@ -103,8 +103,13 @@ def validate_definition(value, environment=None):
         from asys_swarm.config import validate_config
         had_mission = 'mission' in config
         candidate = deepcopy(config)
+        model = candidate.pop('model', None)
+        if 'model' in config:
+            _text(model, 'model')
         candidate.setdefault('mission', 'Request supplied at execution.')
         value['config'] = validate_config(candidate)
+        if model is not None:
+            value['config']['model'] = model
         value['config']['world'].pop('channel', None)
         if not had_mission:
             value['config'].pop('mission', None)
@@ -155,7 +160,7 @@ def list_definitions(environment):
 
 def definition_command(name):
     validate_name('worker name', name)
-    return [DISPATCHER, '--definition', f'/opt/asys/environment/workers/{name}.json']
+    return [DISPATCHER, '--definition', f'/opt/asys/definitions/workers/{name}.json']
 
 
 def builtin_definition(name):

@@ -3,7 +3,7 @@ name: Deliver a verified change
 start: deliver
 steps:
   deliver:
-    run: goal                     # a goal worker declared in the environment
+    run: goal                     # a project goal worker, or the built-in goal
     description: Implement and verify
     input: {request: "${request}"}
     next: done

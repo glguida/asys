@@ -226,6 +226,75 @@ test('a failure fails the run, and resume reruns only the failed job', async t =
   assert.ok(f.jobs().find(job => job.activityId === 'flaky').metadata.retry_of);
 });
 
+for (const legacy of [false, true]) test(`cancel and resume retain finished work and replace interrupted jobs${legacy ? ' from an older checkpoint' : ''}`, async t => {
+  const f = await fixture(t);
+  const hold = join(f.root, 'release');
+  await f.start(document({
+    first: { run: 'program', input: { step: 'first' }, next: 'split' },
+    split: { parallel: ['quick', 'slow'], join: 'done' },
+    quick: { run: 'program', input: { step: 'quick' } },
+    slow: { call: 'child.yaml', input: { hold: '${hold}' } },
+    done: { end: 'Done' },
+  }, { calls: { 'child.yaml': 'child.yaml' } }, {
+    'child.yaml': { calls: {}, data: { asys: 'workflow/1', start: 'inside', steps: {
+      inside: { run: 'program', input: { wait: '${hold}', step: 'slow' }, next: 'done' },
+      done: { end: 'Done' },
+    } } },
+  }), { hold });
+  const first = await until(() => f.jobs().find(job => job.activityId === 'first' && job.status === 'completed'));
+  const quick = await until(() => f.jobs().find(job => job.activityId === 'quick' && job.status === 'completed'));
+  const slow = await until(() => f.jobs().find(job => job.activityId === 'inside' && job.status === 'submitted'));
+  assert.equal((await f.runtime.cancelRun({ id: 'run' })).run.status, 'cancelled');
+  assert.equal((await f.queue.wait(slow.id, { timeoutMs: 3000 })).status, 'cancelled');
+  if (legacy) {
+    const record = f.runtime.record('run');
+    delete record.recovery;
+    await f.runtime.store.save(record);
+  }
+  await f.restart();
+  assert.equal(f.runtime.getRun({ id: 'run' }).run.status, 'cancelled');
+  await writeFile(hold, 'continue');
+  await f.runtime.resumeRun({ id: 'run' });
+  await finished(f);
+  assert.equal(f.jobs().find(job => job.activityId === 'first').id, first.id);
+  assert.equal(f.jobs().find(job => job.activityId === 'quick').id, quick.id);
+  const replacement = f.jobs().find(job => job.activityId === 'inside');
+  assert.notEqual(replacement.id, slow.id);
+  assert.equal(replacement.metadata.retry_of, slow.id);
+  assert.equal((await f.queue.state(slow.id)).status, 'cancelled');
+});
+
+test('cancel and resume restore a coordinator and its called action without repeating completed work', async t => {
+  const f = await fixture(t);
+  const hold = join(f.root, 'release');
+  await f.start(document({
+    first: { run: 'program', input: { step: 'first' }, next: 'project' },
+    project: { choose: { coordinator: 'coordinator', actions: ['module'], input: {
+      select: [{ action: 'module', input: { hold: '${hold}' } }],
+    } }, next: 'done' },
+    module: { call: 'child.yaml', input: { hold: '${input.hold}' } },
+    done: { end: 'Done' },
+  }, { calls: { 'child.yaml': 'child.yaml' } }, {
+    'child.yaml': { calls: {}, data: { asys: 'workflow/1', start: 'before', steps: {
+      before: { run: 'program', input: { step: 'module-before' }, next: 'inside' },
+      inside: { run: 'program', input: { wait: '${hold}' }, next: 'done' },
+      done: { end: 'Done' },
+    } } },
+  }), { hold });
+  const before = await until(() => f.jobs().find(job => job.activityId === 'before' && job.status === 'completed'));
+  const inside = await until(() => f.jobs().find(job => job.activityId === 'inside' && job.status === 'submitted'));
+  const project = f.jobs().find(job => job.activityId === 'project');
+  await f.runtime.cancelRun({ id: 'run' });
+  await Promise.all([inside, project].map(job => f.queue.wait(job.id, { timeoutMs: 3000 })));
+  await f.restart();
+  await writeFile(hold, 'continue');
+  await f.runtime.resumeRun({ id: 'run' });
+  await finished(f);
+  assert.equal(f.jobs().find(job => job.activityId === 'before').id, before.id);
+  assert.equal(f.jobs().find(job => job.activityId === 'inside').metadata.retry_of, inside.id);
+  assert.equal(f.jobs().find(job => job.activityId === 'project').metadata.retry_of, project.id);
+});
+
 test('a wait takes a message sent before or after it starts, across a restart', async t => {
   const f = await fixture(t);
   await f.start(document({
@@ -301,4 +370,22 @@ test('recovery resumes nested frames without running finished or submitted jobs 
   assert.deepEqual(run.variables.after.both, [release, 'right']);
   assert.equal(f.jobs().length, 4);
   assert.ok(before.every(id => f.jobs().some(job => job.id === id)));
+});
+
+test('called workflow jobs carry only the extensions selected in their own file', async t => {
+  const f = await fixture(t);
+  const workflow = document({
+    local: {run:'program', input:{where:'root'}, next:'child'},
+    child: {call:'child.yaml', next:'done'}, done:{end:'child'}
+  }, {calls:{'child.yaml':'nested/child.yaml'}}, {
+    'nested/child.yaml': {data:{asys:'workflow/1', start:'work', steps:{work:{run:'program', input:{where:'child'}}}},
+      calls:{}, extensions:{program:['/opt/asys/workflow-extensions/child/index.mjs']}}
+  });
+  workflow.files['main.yaml'].extensions = {coordinator:['/opt/asys/workflow-extensions/root/index.mjs']};
+  await f.start(workflow);
+  await finished(f);
+  const jobs = f.jobs();
+  assert.deepEqual(jobs.find(job => job.input.where === 'root').metadata.extensions,[]);
+  assert.deepEqual(jobs.find(job => job.input.where === 'child').metadata.extensions,
+    ['/opt/asys/workflow-extensions/child/index.mjs']);
 });

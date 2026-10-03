@@ -9,7 +9,7 @@ import tempfile
 import time
 import unittest
 
-from asys_worker import job_channels, prepare
+from asys_worker import job_channels, prepare, session_lock
 from asys_runtime.channel import Writer, direction_root
 from asys_runtime.environment import Environment
 from asys_runtime.files import read_json, write_json
@@ -88,6 +88,62 @@ class NamedWorkerTests(unittest.TestCase):
         command, _ = self.prepare('agent', {'agent': 'simple', 'system': True})
         self.assertIn('--system-agent', command)
         self.assertEqual(list(self.env.iterdir()), [])
+
+    def test_agent_session_is_explicit_and_scoped_to_role_and_workspace(self):
+        payload = {'request': 'Continue', 'parameters': {'session': 'team-one'}}
+        _, env = self.prepare('agent', {'agent': 'surgeon'}, payload)
+        expected = self.workspace / '.asys/sessions/surgeon/team-one/session.jsonl'
+        self.assertEqual(env['ASYS_SESSION_FILE'], str(expected))
+        self.assertEqual(read_json(self.job / 'worker.json')['session'], 'team-one')
+        self.assertFalse(expected.exists(), 'preparation must not open a conversation')
+        other_job = self.base / 'other-job'
+        other_job.mkdir()
+        _, other = prepare(self.definition('agent', {'agent': 'copilot'}), payload,
+                           {**self.environment, 'ASYS_JOB_DIR': str(other_job)})
+        self.assertNotEqual(other['ASYS_SESSION_FILE'], env['ASYS_SESSION_FILE'])
+        fresh_job = self.base / 'fresh-job'
+        fresh_job.mkdir()
+        _, fresh = prepare(self.definition('agent', {'agent': 'surgeon'}), {'request': 'Fresh'},
+                           {**self.environment, 'ASYS_JOB_DIR': str(fresh_job),
+                            'ASYS_SESSION_FILE': env['ASYS_SESSION_FILE']})
+        self.assertNotIn('ASYS_SESSION_FILE', fresh)
+
+    def test_session_names_cannot_escape_the_workspace(self):
+        for name in ('../other', '/tmp/other', '', None, 3, True, 'x' * 129):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.prepare('agent', {'agent': 'surgeon'},
+                             {'request': 'Continue', 'parameters': {'session': name}})
+
+    def test_session_lock_rejects_concurrent_writers_and_releases_after_exit(self):
+        _, env = self.prepare('agent', {'agent': 'surgeon'},
+                             {'request': 'Continue', 'parameters': {'session': 'team-one'}})
+        with session_lock(env):
+            with self.assertRaisesRegex(ValueError, 'already active'):
+                with session_lock(env):
+                    self.fail('a second writer entered the session')
+        with session_lock(env):
+            pass
+
+    def test_session_lock_survives_exec_and_process_exit_releases_it(self):
+        _, env = self.prepare('agent', {'agent': 'surgeon'},
+                             {'request': 'Continue', 'parameters': {'session': 'team-one'}})
+        script = ('import os,sys\nfrom asys_worker import session_lock\n'
+                  'with session_lock(os.environ):\n'
+                  ' os.execvp("node", ["node", "-e", '
+                  '"console.log(\'ready\');setInterval(()=>{},1000)"])\n')
+        child = subprocess.Popen([sys.executable, '-c', script], env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.children.append(child)
+        self.assertEqual(child.stdout.readline(), 'ready\n')
+        with self.assertRaisesRegex(ValueError, 'already active'):
+            with session_lock(env):
+                self.fail('exec lost the conversation lock')
+        child.terminate()
+        child.wait(timeout=5)
+        child.stdout.close()
+        child.stderr.close()
+        with session_lock(env):
+            pass
 
     def test_named_agent_assets_remain_in_primary_environment_with_an_external_bundle(self):
         external = self.base / 'bundle'

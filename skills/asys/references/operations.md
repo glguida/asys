@@ -66,6 +66,30 @@ Read the briefing and artifacts, fill the form and explicitly submit. In plain
 mode, `/details` displays technical context, `/skip` leaves the request pending,
 and `/quit` stops the handler. Closing a terminal never supplies an answer.
 
+## Stop and resume a workflow
+
+```sh
+asys cancel RUN
+asys-run --resume RUN
+```
+
+Use the same selected state root for both commands. `RUN` accepts a full ID,
+unique prefix, `latest` or saved run directory. Cancellation selects the saved
+workflow control channel automatically, stops unfinished jobs and waits for the
+owning launcher to remove its components. Shared services and other runs retain
+their owners. Ctrl-C in ordinary foreground `asys-run` also cancels the run.
+
+The workflow checkpoint, project files, completed results and job evidence are
+retained. Resume keeps completed steps and retries interrupted jobs under new
+IDs; it does not continue a killed process from its last instruction. A workflow
+needs a saved execution checkpoint to resume. Standalone worker runs can be
+cancelled but do not have workflow resume support.
+
+Cancellation waits up to 30 seconds by default; `--timeout SECONDS` changes that
+limit. If it times out, the request remains in place. Check `asys status RUN`
+and wait for cleanup before resuming. A missing launcher or unfinished upgrade
+requires recovery of that execution before this command can request cancellation.
+
 ## Upgrade a running workflow
 
 Use `--upgrade` after installing execution code that an existing workflow should
@@ -123,7 +147,8 @@ component set, plus an engine reporting an active, nonterminal execution.
 An active launcher installed before upgrade handover support is refused before
 any component changes. Installing new host files does not retrofit that running
 process. Restore missing components or resolve checkpoint incompatibility
-before attempting an upgrade; completed/cancelled workflows are history.
+before attempting an upgrade. Completed workflows remain history; continue a
+cancelled workflow with `--resume` instead of `--upgrade`.
 
 A private Human component and its pending requests are retained. Add `--human`
 to attach its terminal during the upgrade and subsequent monitoring. Without
@@ -156,6 +181,7 @@ jobs get new IDs; failed job evidence remains.
 Resume applies to recoverable workflow state and must not replace a running
 launcher. A workflow loop creates a fresh job per visit. A goal keeps its own
 implementation conversation internally. Completed runs remain history.
+Cancelled workflows can resume their retained checkpoint as described above.
 
 Interrupting ordinary foreground execution requests cancellation and removal
 of its owned components.
@@ -214,3 +240,19 @@ component exit, death, disappearance or a reported component problem still fails
 its owning run immediately. During engine recovery these failures retain the
 remaining components; otherwise normal cleanup applies. Explicit interruption
 of ordinary execution still cancels work and requests cleanup.
+
+## Saved definitions and continuing agent sessions
+
+A run retains its definitions package, role assets, worlds, resolved workflow
+files and workflow extension sources. Resume and upgrade use those saved versions;
+editing authoring files affects new runs. Upgrade can rebuild environment programs
+against the installed images. Check the original installation prefix and release
+record before assuming a source build is available to a runner.
+
+Opted-in agent conversations live under the workspace's `.asys/sessions/` and
+survive new jobs, repairs and workflow recovery. Keep those files when moving the
+workspace. Inspect each job's saved `agent.json` to see its observed history.
+An active-session error means another job holds the same agent/key conversation;
+serialize those turns. Session continuity does not deliver peer messages.
+Installation updates bundled skills; exported copies retain local edits and need
+a deliberate refresh.

@@ -1,4 +1,8 @@
-# Workflows
+# BPMN workflows (the earlier format)
+
+Use [workflow files](workflow-files.md) for new YAML workflows. This page covers
+the supported BPMN format; both select the same project workers and environment
+programs.
 
 Execution order comes from BPMN sequence flows. Diagram coordinates affect
 presentation only. Use stable IDs for variables and meaningful names for people.
@@ -26,7 +30,8 @@ The dashboard lays out the saved graph, including forks and return paths.
 </bpmn:definitions>
 ```
 
-Declare `repair` in the environment, then run:
+Create `workers/repair.json` beside the workflow (or select its package with
+`--definitions`), then run:
 
 ```sh
 asys-run ./env/development ./workflow.bpmn --input request.md --workspace ./project
@@ -39,7 +44,7 @@ variables. `--process ID` selects an executable process when necessary.
 
 | Attribute | Meaning | Default |
 | --- | --- | --- |
-| `type` | Exact `workers.json.types` key | Required |
+| `type` | Project worker name or environment program key | Required |
 | `input` | FEEL expression producing assignment JSON | `= variables` |
 | `args` | FEEL expression producing strings appended to the command | `= []` |
 | `result` | Variable receiving parsed job output | Activity ID |
@@ -103,7 +108,8 @@ proves the project meets its acceptance criteria.
 
 `default` names a sequence flow, not a task. Complete the graph by connecting
 draft to check, check to review, and review to decision. A loop visit creates a
-fresh job/session while retaining workspace files. Pass findings into the next
+new job while retaining workspace files. Agent sessions are fresh by default;
+`parameters.session` explicitly reuses a named conversation. Pass findings into the next
 assignment. Human feedback should return through both checks and review.
 
 For parallel work, split with a parallel gateway and join before consuming

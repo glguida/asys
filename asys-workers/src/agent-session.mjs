@@ -7,11 +7,16 @@ import { clone, requiredString } from './values.mjs';
 import { agentResult } from './agent-definition.mjs';
 import { workerPrompt } from './system-prompt.mjs';
 import { agentModel } from './agent-model.mjs';
+import { workflowResources } from './workflow-resources.mjs';
 
 // Pi owns the agent loop, local tools, context management, and session format.
-// Ordinary jobs are fresh. A goal may explicitly retain its implementer's session.
-export async function runAgent({ config, job, signal, provider, workspace: cwd, jobDirectory, definition, sessionFile, extensionPaths = [], save, event, customTools = [] }) {
+// Jobs are fresh unless the caller explicitly selects a durable conversation.
+export async function runAgent({ config, job, signal, provider, workspace: cwd, jobDirectory, definition, sessionFile, requestFile, actionsDirectory, extensionPaths = [], save, event, customTools = [] }) {
   signal.throwIfAborted();
+  const workflow = workflowResources(jobDirectory, requestFile, actionsDirectory);
+  extensionPaths = [...extensionPaths, ...workflow.extensions];
+  customTools = [...customTools, ...workflow.tools];
+  if (workflow.tools.length) process.env.ASYS_AUTOMATIC_ACTIONS = '1';
   const agentDir = join(jobDirectory, '.pi');
   makeDirectory(agentDir, { recursive: true, mode: 0o700 });
   job.agent = {

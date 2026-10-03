@@ -33,7 +33,7 @@ async function fixture(t) {
       },
     };
     return agent({ job: { id: `turn-${f.turns.length}`, directory, result: join(directory, 'result.json'), workspace, input: { prompt } },
-      argv: ['--agent', 'test', '--model', model.id], env: {}, signal: options.signal ?? new AbortController().signal },
+      argv: ['--agent', 'test', '--model', model.id], env: options.env ?? {}, signal: options.signal ?? new AbortController().signal },
     { definition, provider, event: options.event ?? (() => {}), sessionFile: f.sessionFile });
   };
   f.snapshot = async index => JSON.parse(await readFile(join(f.turns[index], 'agent.json'), 'utf8'));
@@ -115,6 +115,20 @@ test('ordinary agent jobs remain fresh even in the same workspace', async t => {
     return final('Independent job.');
   });
   assert.notEqual((await f.snapshot(0)).agent.session.header.id, (await f.snapshot(1)).agent.session.header.id);
+});
+
+test('a named dispatcher session continues through ASYS_SESSION_FILE', async t => {
+  const f = await fixture(t);
+  const selected = f.sessionFile;
+  f.sessionFile = undefined;
+  await f.run('NAMED_SESSION_MARKER', () => final('Initial team work.'),
+    { env: { ASYS_SESSION_FILE: selected } });
+  const original = await f.snapshot(0);
+  await f.run('Repair with the retained team context.', frame => {
+    assert.match(JSON.stringify(frame.context.messages), /NAMED_SESSION_MARKER/);
+    return final('Repair completed.');
+  }, { env: { ASYS_SESSION_FILE: selected } });
+  assert.equal((await f.snapshot(1)).agent.session.header.id, original.agent.session.header.id);
 });
 
 test('different explicit goal session files do not select one another by recency', async t => {

@@ -104,13 +104,18 @@ class EnvironmentHost(ComponentHost):
         self.preserve_components = False
 
     def prepare_environment(self, environment, links, *, configuration_directory=None, human_target=None):
+        saved = self.directory / 'worker-bindings'
+        if configuration_directory is None and (saved / 'workers.json').is_file():
+            configuration_directory = saved
+        package = self.directory / 'definitions'
+        definitions = package if package.is_dir() else environment
         definition = Environment(environment, external=configuration_directory)
         descriptor, config = definition.descriptor, definition.config
         self.definition = descriptor['definition']
         self.record.update(environment=descriptor['name'], environment_directory=str(environment),
                            egress=config.get('egress', False))
         self.record['worker_kinds'] = {**self.record.get('worker_kinds', {}), **worker_kinds(
-            environment, config, getattr(self, 'worker_definition', None), getattr(self.args, 'worker', None))}
+            definitions, config, getattr(self, 'worker_definition', None), getattr(self.args, 'worker', None))}
         version = json.loads(self.command([self.dcomp[0], 'version', '--json']))
         release = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:[-+].*)?', version.get('version', ''))
         if version.get('api_version') != 2 or not release or tuple(map(int, release.groups())) < (0, 3, 2):
@@ -124,7 +129,7 @@ class EnvironmentHost(ComponentHost):
             system.write_text('system execution-preview\ncomponent environment environment\n')
             component = self.document('view', '--json', str(system))['components'][0]
         inputs = {entry['name']: entry['service'] for entry in component['inputs']}
-        human_worker = human_workers(environment, config, getattr(self, 'worker_definition', None),
+        human_worker = human_workers(definitions, config, getattr(self, 'worker_definition', None),
                                      getattr(self.args, 'worker', None))
         if human_target is not None or human_worker:
             for entry in component['inputs'] + component['outputs']:
@@ -158,6 +163,8 @@ class EnvironmentHost(ComponentHost):
         from .world_host import prepare_worlds
         prepare_worlds(self, environment, config)
         image = self.environment_image(environment, component['image_ref'])
+        from .packages import extension_image
+        image = extension_image(self, image)
         lines = [f'docker {image}']
         for direction in ('inputs', 'outputs'):
             lines += [f"{direction[:-1]} {entry['service']} {entry['name']}" for entry in component[direction]]
@@ -210,6 +217,12 @@ class EnvironmentHost(ComponentHost):
         self.add('workers', 'environment', options)
 
     def add(self, role, directory, options):
+        if role == 'workers' and (self.directory / 'worker-bindings/workers.json').is_file():
+            original = Environment(Path(self.record['environment_directory']))
+            target = ('/opt/asys/environment/external/workers.json' if original.external
+                      else '/opt/asys/environment/workers.json')
+            options = [*options, '--bind', f'{self.directory / "worker-bindings/workers.json"},{target},ro',
+                       '--bind', f'{self.directory / "definitions"},/opt/asys/definitions,ro']
         name = self.names[role]
         self.say(f"Starting {'workflow' if role == 'engine' else role}: {name}")
         self.owned.append(name)

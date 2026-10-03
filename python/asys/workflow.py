@@ -27,14 +27,14 @@ CHANNEL = "workflow"
 TERMINAL = {"completed", "failed", "cancelled", "recovery-required"}
 
 
-def load_workflow(path, environment):
+def load_workflow(path, environment, definitions=None):
     """The resolved workflow/1 document, or a LaunchError listing every problem."""
     problems = []
     try:
         document = flow.load_all(path, problems)
     except ValueError as error:
         raise LaunchError(str(error)) from error
-    problems += flow.check(document, environment)
+    problems += flow.check(document, environment, definitions)
     if problems:
         raise LaunchError(f'{path} cannot run in {environment}:\n' + '\n'.join(f'  {problem}' for problem in problems))
     return flow.resolved(document)
@@ -96,11 +96,12 @@ class Launcher(EnvironmentHost):
         environment = args.environment.expanduser().resolve(strict=True)
         if not workflow.is_file() or not environment.is_dir():
             raise LaunchError("Expected a workflow file and an environment directory")
+        definitions = (args.definitions or workflow.parent).expanduser().resolve(strict=True)
         if workflow.suffix.lower() == '.bpmn':
             self.xml, self.workflow_document = workflow.read_text(), None
             display_name = workflow_name(self.xml, workflow, args.name)
         else:
-            self.xml, self.workflow_document = None, load_workflow(workflow, environment)
+            self.xml, self.workflow_document = None, load_workflow(workflow, environment, definitions)
             if args.process:
                 raise LaunchError('--process selects a BPMN process; a workflow file has one')
             root = self.workflow_document['files'][self.workflow_document['root']]['data']
@@ -118,6 +119,18 @@ class Launcher(EnvironmentHost):
         fcntl.flock(self.lease, fcntl.LOCK_EX)
         for child in ("workflow", "engine"):
             mkdir(self.directory / child)
+        from .packages import snapshot_definitions, snapshot_extensions
+        if self.workflow_document is not None:
+            required = {step.get('run') or step.get('choose', {}).get('coordinator')
+                        for file in self.workflow_document['files'].values()
+                        for _, step in flow._all_steps(file['data']['steps']) if isinstance(step, dict)}
+        else:
+            from xml.etree import ElementTree
+            required = {element.get('type') for element in ElementTree.fromstring(self.xml).iter()
+                        if element.tag == '{urn:asys:workflow:1}job'}
+        snapshot_definitions(definitions, self.directory, Environment(environment).config, required)
+        if self.workflow_document is not None:
+            snapshot_extensions(self.workflow_document, workflow.parent, self.directory)
         if self.xml is not None:
             (self.directory / 'workflow/workflow.bpmn').write_text(self.xml)
         else:
@@ -132,6 +145,7 @@ class Launcher(EnvironmentHost):
         self.record = {"id": self.id, "manager": "run", "kind": "workflow", "name": display_name, "created_at": timestamp(), "workflow": str(workflow), "environment_directory": str(environment),
                        "workspace": str(workspace), "system": args.system, "components": self.names,
                        "dcomp": self.dcomp, "status": "starting", "channel": str(self.channel)}
+        self.record['definitions_directory'] = str(definitions)
         if self.workflow_document is not None:
             self.record["workflow_root"] = self.workflow_document["root"]
         self.snapshot()
@@ -170,8 +184,8 @@ class Launcher(EnvironmentHost):
         if pending_upgrade(directory):
             raise LaunchError(f'This run has an unfinished upgrade; continue with asys-run --upgrade {self.args.run}')
         record = read_object(directory / "run.json")
-        if record.get("status") not in {"failed", "recovery-required"}:
-            raise LaunchError(f"Cannot resume a {record.get('status', 'unknown')} run; select a failed or recovery-required run")
+        if record.get("status") not in {"failed", "cancelled", "recovery-required"}:
+            raise LaunchError(f"Cannot resume a {record.get('status', 'unknown')} run; select a failed, cancelled or recovery-required run")
         if not (directory / "workflow/workflow.sqlite").is_file():
             raise LaunchError("This run has no saved BPMN execution state")
         if not (directory / "environment/component.dcomp").is_file():
@@ -354,6 +368,8 @@ class Launcher(EnvironmentHost):
         run = self.finish(event)
         if not self.stop_human():
             raise LaunchError('Human handler cleanup failed')
+        if run['status'] == 'cancelled':
+            raise Interrupted()
         if run['status'] != 'completed':
             raise LaunchError(run.get('error') or f"Workflow {run['status']}")
         print(json.dumps(run.get('output', {}), indent=2, ensure_ascii=False))

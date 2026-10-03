@@ -61,10 +61,11 @@ class Session:
 
     # Requests
 
-    def load(self, file, environment=None):
+    def load(self, file, environment=None, definitions=None):
         self.workflow = flow.load_all(file)
         self.environment = Path(environment).expanduser().resolve() if environment else None
-        self.kinds = flow.worker_kinds(self.environment) if self.environment else None
+        self.definitions = Path(definitions).expanduser().resolve() if definitions else self.workflow.path.parent
+        self.kinds = flow.worker_kinds(self.environment, self.definitions) if self.environment else None
         self.saved = self.text()
         self.past, self.future = [], []
 
@@ -241,7 +242,7 @@ class Session:
         self._replace(self.future.pop())
 
     def state(self):
-        problems = flow.check(self.workflow, self.environment) if self.workflow else []
+        problems = flow.check(self.workflow, self.environment, self.definitions) if self.workflow else []
         return {'graph': flow_layout.graph(self.workflow, self.kinds), 'problems': problems,
                 'text': self.text(), 'file': str(self.workflow.path), 'dirty': self.text() != self.saved,
                 'canUndo': bool(self.past), 'canRedo': bool(self.future)}
@@ -315,6 +316,7 @@ def start_run(session, request, environment=None, workspace=None):
     here = Path(sys.argv[0]).resolve().parent / 'asys-run'
     command = [str(here) if here.is_file() else shutil.which('asys-run') or 'asys-run',
                str(environment), str(session.workflow.path), str(request)]
+    command += ['--definitions', str(session.definitions)]
     command += ['--workspace', str(Path(workspace or session.workflow.path.parent).expanduser().resolve())]
     log = Path(tempfile.mkstemp(prefix='asys-flow-run-', suffix='.log')[1])
     with log.open('wb') as output:
@@ -359,9 +361,9 @@ def handle(session, request):
         name = request.get('name') or target.stem.replace('_', ' ').replace('-', ' ').capitalize()
         target.write_text(f'asys: workflow/1\nname: {json.dumps(name)}\nstart: done\nsteps:\n  done: {{end: Done}}\n',
                           encoding='utf-8')
-        session.load(target, request.get('environment'))
+        session.load(target, request.get('environment'), request.get('definitions'))
     elif op == 'load':
-        session.load(request['file'], request.get('environment'))
+        session.load(request['file'], request.get('environment'), request.get('definitions'))
     elif session.workflow is None:
         raise EditError('load a workflow first')
     elif op in {'set', 'add', 'insert', 'remove', 'rename', 'connect', 'replace'}:

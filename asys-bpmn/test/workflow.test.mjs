@@ -54,7 +54,7 @@ test('bundled report team uses common requests and completes a checked revision'
 test('BPMN runs a named swarm as one job and branches on its independently measured result', { timeout: 30000 }, async t => {
   const f = await fixture(t);
   const workers = fileURLToPath(new URL('../../asys-workers/', import.meta.url));
-  const definition = JSON.parse(await readFile(join(workers, 'worlds/samples/route/env/workers/route-global.json'), 'utf8'));
+  const definition = JSON.parse(await readFile(join(workers, 'worlds/samples/route/workers/route-global.json'), 'utf8'));
   const worldRoot = join(f.environments.root, 'worlds/routes');
   await mkdir(worldRoot, { recursive: true });
   const bindings = join(f.root, 'world-bindings.json');
@@ -676,6 +676,28 @@ test('run cancellation reaches a submitted filesystem job', async t => {
   const job = await until(() => Object.values(f.runtime.record('run').jobs).find(j => j.status === 'submitted'));
   assert.equal((await f.runtime.cancelRun({ id: 'run' })).run.status, 'cancelled');
   assert.equal((await f.queue.wait(job.id, { timeoutMs: 3000 })).status, 'cancelled');
+});
+
+test('a cancelled BPMN workflow resumes its checkpoint without repeating completed jobs', async t => {
+  const f = await fixture(t);
+  const hold = join(f.root, 'release');
+  const { workflowId } = await f.runtime.loadWorkflow({ bpmnXml: workflow(`${programTask('before')}
+    <bpmn:task id="wait">${binding('program', 'input="= {wait: missingFile}"')}</bpmn:task>
+    ${programTask('after')}${flow('one', 'before', 'wait')}${flow('two', 'wait', 'after')}`) });
+  await f.runtime.startRun({ environment: 'test', id: 'run', workflowId,
+    variablesJson: JSON.stringify({ missingFile: hold }) });
+  const before = await until(() => Object.values(f.runtime.record('run').jobs).find(job => job.activityId === 'before' && job.status === 'completed'));
+  const interrupted = await until(() => Object.values(f.runtime.record('run').jobs).find(job => job.activityId === 'wait' && job.status === 'submitted'));
+  await f.runtime.cancelRun({ id: 'run' });
+  await f.queue.wait(interrupted.id, { timeoutMs: 3000 });
+  await f.restart();
+  await writeFile(hold, 'continue');
+  await f.runtime.resumeRun({ id: 'run' });
+  await finished(f);
+  const jobs = Object.values(f.runtime.record('run').jobs);
+  assert.equal(jobs.find(job => job.activityId === 'before').id, before.id);
+  assert.equal(jobs.find(job => job.activityId === 'wait').metadata.retry_of, interrupted.id);
+  assert.equal((await f.queue.state(interrupted.id)).status, 'cancelled');
 });
 
 test('concurrent StartRun calls are idempotent, and changed input is rejected', async t => {

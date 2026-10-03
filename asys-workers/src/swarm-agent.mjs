@@ -180,7 +180,7 @@ function decisionInput(value, timeout) {
 function swarmDefinition(env, name) {
   if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name)) throw new Error('Agent name is required (--agent NAME)');
   const environment = realpathSync(requiredString(env.ASYS_ENVIRONMENT_DIR, 'ASYS_ENVIRONMENT_DIR'));
-  const workers = realpathSync(env.ASYS_WORKERS_DIR ?? environment);
+  const workers = realpathSync(env.ASYS_DEFINITIONS_DIR ?? env.ASYS_WORKERS_DIR ?? environment);
   const selected = join(workers, 'agents', name);
   if (lstatSync(selected).isSymbolicLink()) throw new Error('Selected swarm agent directory must not use a symlink');
   const directory = realpathSync(selected);

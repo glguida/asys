@@ -6,14 +6,16 @@ Senators represent professional roles, such as Seasoned engineer, Numerical
 analyst and Verification engineer. The princeps keeps the configured name.
 
 ```sh
-asys-workers add ./env/research senate review
-asys-workers edit ./env/research review
-asys-run ./env/research review "Review the supplied specification and evidence" --workspace ./project
+asys-environment init ./env/research
+asys-workers add ./project senate review
+asys-workers edit ./project review
+asys-run ./env/research review "Review the supplied specification and evidence" \
+  --definitions ./project --workspace ./workspace
 ```
 
 The [definition reference](../skills/asys-authoring/references/workers.md#senate)
 contains the complete JSON shape. Names must be nonempty and unique. Each
-participant may specify additional `prompt`, selected environment `agent`
+participant may specify additional `prompt`, selected project `agent`
 assets and `model`. The optional `prompt` can be a personality paragraph
 steering temperament, reasoning and discussion style; it stays in that
 participant's instructions throughout deliberation. Omitted agent assets use the bundled simple agent. A
@@ -50,6 +52,14 @@ Individual senators' reports are preserved but not merged into a synthetic vote.
 All participants share the selected workspace and installed tools. Review-only
 instructions do not create filesystem isolation. Research needs the environment's
 actual network access and tools; Senate adds no separate search service.
+
+Participants retain private Pi sessions across rounds within their Senate job.
+The controller passes public contributions through the discussion transcript;
+private tool histories stay with their participant. `parameters.session` is an
+ordinary-agent option, not a Senate parameter. A new Senate job starts a new
+deliberation. For directed team work across jobs, use workflow action requests
+and replies with explicitly named agent sessions; see
+[communication and continuity](../skills/asys-authoring/references/advanced-workflows.md#communication-and-continuity).
 
 ## Inspect and reuse
 

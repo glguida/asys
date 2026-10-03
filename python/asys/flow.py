@@ -1,6 +1,6 @@
 """Workflow files (workflow/1): load, resolve calls and validate.
 
-A workflow is YAML whose steps name the environment's worker types. Loading
+A workflow is YAML whose steps name project workers and environment programs. Loading
 keeps the round-trip document, so editors can change it without losing
 comments or order. Validation collects every problem with its location instead
 of stopping at the first; see docs/workflow-design.md for the format.
@@ -134,9 +134,9 @@ def resolved(workflow):
     return {'root': key(workflow), 'files': files}
 
 
-def check(workflow, environment=None):
+def check(workflow, environment=None, definitions=None):
     """Return every problem in WORKFLOW and the files it calls."""
-    kinds = worker_kinds(environment) if environment is not None else None
+    kinds = worker_kinds(environment, definitions or workflow.path.parent) if environment is not None else None
     problems = []
     for document in _documents(workflow):
         problems += _check_document(document, kinds)
@@ -145,7 +145,7 @@ def check(workflow, environment=None):
     return problems
 
 
-def worker_kinds(environment):
+def worker_kinds(environment, definitions=None):
     """Map each worker type of ENVIRONMENT to agent, goal, senate, swarm, program or human."""
     from asys_runtime.environment import Environment
     from asys_runtime.files import read_json
@@ -166,6 +166,14 @@ def worker_kinds(environment):
             kinds[name] = 'human'
         else:
             kinds[name] = 'program'
+    if definitions is not None:
+        from .worker_definitions import BUILTINS, builtin_definition, list_definitions
+        for name, value in list_definitions(definitions).items():
+            if name in kinds and kinds[name] == 'program':
+                raise ValueError(f'Project worker {name} conflicts with an environment program')
+            kinds[name] = value['kind']
+        for name in BUILTINS:
+            kinds.setdefault(name, builtin_definition(name)['kind'])
     return kinds
 
 
@@ -315,8 +323,24 @@ def _check_document(document, kinds):
     if data.get('asys') != FORMAT:
         report('asys', f'expected asys: {FORMAT}')
     for key in data:
-        if key not in {'asys', 'name', 'description', 'inputs', 'start', 'steps', 'output'}:
+        if key not in {'asys', 'name', 'description', 'inputs', 'start', 'steps', 'output', 'extensions'}:
             report(str(key), 'unknown key')
+    extensions = data.get('extensions', {})
+    if not isinstance(extensions, dict):
+        report('extensions', 'extensions maps names to source and workers declarations')
+    else:
+        from .packages import extension_source
+        from asys_runtime.files import validate_name
+        for name, spec in extensions.items():
+            try:
+                validate_name('extension name', name)
+                extension_source(document.path.parent, spec)
+                if kinds is not None:
+                    for worker in spec['workers']:
+                        if kinds.get(worker) not in {'agent', 'goal', 'senate'}:
+                            raise ValueError(f'Extension worker {worker} must be an agent, goal or senate')
+            except (OSError, ValueError, TypeError) as error:
+                report(f'extensions.{name}', str(error))
     inputs = data.get('inputs', {'request': {'type': 'string'}})
     if not isinstance(inputs, dict) or not all(isinstance(value, dict) for value in inputs.values()):
         report('inputs', 'inputs maps each name to a JSON Schema')

@@ -7,20 +7,6 @@
         "python3",
         "/opt/asys/environment/programs/route-member.py"
       ]
-    },
-    "route-global": {
-      "command": [
-        "/opt/asys/asys-workers/tools/asys-worker",
-        "--definition",
-        "/opt/asys/environment/workers/route-global.json"
-      ]
-    },
-    "route-local": {
-      "command": [
-        "/opt/asys/asys-workers/tools/asys-worker",
-        "--definition",
-        "/opt/asys/environment/workers/route-local.json"
-      ]
     }
   }
 }

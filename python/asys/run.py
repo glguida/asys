@@ -1,6 +1,5 @@
 """Execute one named worker through the ordinary runtime job contract."""
 import argparse
-from copy import deepcopy
 import fcntl
 import json
 from pathlib import Path
@@ -38,8 +37,9 @@ def arguments(argv):
     parser.add_argument('request', nargs='?', metavar='REQUEST')
     parser.add_argument('--input', metavar='FILE', help='read the Markdown request from a file; - reads stdin')
     maintenance = parser.add_mutually_exclusive_group()
-    maintenance.add_argument('--resume', metavar='RUN', help='resume a failed or recovery-required workflow using its saved state')
+    maintenance.add_argument('--resume', metavar='RUN', help='resume a failed, cancelled or recovery-required workflow using its saved state')
     maintenance.add_argument('--upgrade', metavar='RUN', help='drain a workflow, rebuild its environment and recover on the installed images')
+    parser.add_argument('--definitions', type=Path, metavar='DIRECTORY', help='project worker package (default: workflow directory or workspace)')
     parser.add_argument('--model', metavar='MODEL', help='override a named worker model for this run')
     parser.add_argument('--parameters', type=Path, metavar='FILE', help='JSON parameters accepted by a named worker')
     parser.add_argument('--name', metavar='NAME', help='name displayed for this run')
@@ -53,7 +53,7 @@ def arguments(argv):
     args.command = 'upgrade' if args.upgrade else 'resume' if args.resume else 'run'
     if args.resume or args.upgrade:
         option = '--upgrade' if args.upgrade else '--resume'
-        if any(value is not None for value in (args.environment,args.worker,args.request,args.input,args.model,args.parameters,args.name)) or args.process:
+        if any(value is not None for value in (args.environment,args.worker,args.request,args.input,args.model,args.parameters,args.name,args.definitions)) or args.process:
             parser.error(f'{option} uses the saved run; do not supply a new environment, worker, request or configuration')
         if any(getattr(args, name) is not None for name in ('workspace','system','link','dcomp_state_root','runtime_root')):
             parser.error(f'{option} restores the saved workspace, system and connections; only --root and --human can be supplied')
@@ -139,15 +139,16 @@ class Run(SingleJob):
     def setup(self):
         environment = self.args.environment.expanduser().resolve(strict=True)
         self.original = Environment(environment)
-        self.worker_definition, builtin = selected_definition(environment, self.args.worker, self.original.types)
+        definitions = (self.args.definitions or self.args.workspace).expanduser().resolve(strict=True)
+        self.worker_definition, _builtin = selected_definition(definitions, self.args.worker, self.original.types)
         if self.worker_definition is None and self.args.worker not in self.original.types:
-            raise ValueError(f'Unknown worker {self.args.worker!r}; use asys-workers list ENVIRONMENT')
+            raise ValueError(f'Unknown worker {self.args.worker!r}; use asys-workers list PROJECT')
         executable = Path(self.original.types.get(self.args.worker, {}).get('command', [''])[0]).name
         command_kind = {'asys-agent': 'agent', 'asys-goal': 'goal', 'asys-senate': 'senate',
                        'asys-swarm': 'swarm'}.get(executable, 'program')
         kind = self.worker_definition['kind'] if self.worker_definition else command_kind
         if self.worker_definition is None and kind in {'senate', 'swarm'}:
-            raise ValueError(f'{kind} requires a named worker definition; use asys-workers add ENVIRONMENT {kind} NAME')
+            raise ValueError(f'{kind} requires a named worker definition; use asys-workers add PROJECT {kind} NAME')
         if self.args.model and kind == 'program':
             raise ValueError('--model requires an agent, goal, senate, or swarm definition')
         if self.args.parameters:
@@ -175,20 +176,24 @@ class Run(SingleJob):
             'job_id': self.job_id, 'job_directory': f'jobs/{self.job_id}', 'model': self.args.model}
         self.snapshot()
         self.say(f'Run {self.id}\nState: {self.directory}\nWorkspace: {workspace}')
-        effective = deepcopy(self.original.config)
+        from .packages import snapshot_definitions
+        effective = snapshot_definitions(definitions, self.directory, self.original.config)
+        self.record['definitions_directory'] = str(definitions)
         if self.worker_definition is not None:
             write_json(self.directory / 'worker-definition.json', self.worker_definition)
             command = definition_command(self.args.worker)
             self.builtin_file = self.directory / 'worker-definition.json'
-            command = [command[0], '--definition', f'/opt/asys/environment/.asys-run/{self.args.worker}.json']
+            command = [command[0], '--definition', f'/opt/asys/definitions/workers/{self.args.worker}.json']
+            mkdir(self.directory / 'definitions/workers', parents=True, exist_ok=True)
+            write_json(self.directory / 'definitions/workers' / f'{self.args.worker}.json', self.worker_definition)
             previous = effective['types'].get(self.args.worker, {})
-            effective['types'][self.args.worker] = {**previous, 'command': command}
+            effective['types'][self.args.worker] = {**previous, 'command': command,
+                'env': {**previous.get('env', {}), 'ASYS_DEFINITIONS_DIR': '/opt/asys/definitions'}}
         overlay_directory = self.directory / 'worker-bindings'
-        mkdir(overlay_directory)
+        mkdir(overlay_directory, exist_ok=True)
         self.overlay = overlay_directory / 'workers.json'
         write_json(self.overlay, effective)
-        # Only replace the dispatch file. Existing relative commands and named
-        # agent assets retain the locations selected by the environment.
+        # Mount the per-run command map and project assets separately.
         self.overlay_target = ('/opt/asys/environment/external/workers.json' if self.original.external
                                else '/opt/asys/environment/workers.json')
         self.prepare_environment(environment, self.args.link, configuration_directory=overlay_directory)
@@ -207,13 +212,6 @@ class Run(SingleJob):
 
     def worker_models(self):
         return self.models
-
-    def add(self, role, directory, options):
-        if role == 'workers':
-            options = [*options, '--bind', f'{self.overlay},{self.overlay_target},ro']
-            if self.builtin_file is not None:
-                options += ['--bind', f'{self.builtin_file},/opt/asys/environment/.asys-run/{self.args.worker}.json,ro']
-        super().add(role, directory, options)
 
     def job_input(self):
         result = {'request': self.args.request}

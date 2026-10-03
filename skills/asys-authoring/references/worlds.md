@@ -8,7 +8,7 @@ its code nor start its process.
 ## Start a package
 
 ```sh
-asys-workers add ./env/research swarm search
+asys-workers add ./project swarm search
 ```
 
 This creates `worlds/search/world.json`, a viewer, and a component directory with

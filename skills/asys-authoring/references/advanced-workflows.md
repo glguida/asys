@@ -1,6 +1,6 @@
 # Advanced workflow patterns
 
-Every step that executes names a worker type of the environment. These
+Every step that executes names a project worker or an environment program. These
 patterns change when and how often work runs; they never add code to the
 workflow file or another launcher. Read [workflow files](workflow-files.md)
 first. The BPMN versions of these patterns are in [BPMN, advanced](bpmn-advanced.md).
@@ -60,7 +60,9 @@ inspect_parts:
 ```
 
 Produce `parts` in an earlier step's result; a request in Markdown does not
-become a collection. Every item is a fresh job, and the result is the list of
+become a collection. Every item is a new job. Agents start fresh unless `parameters.session` selects
+a continuing conversation. Use a distinct session key for each independent item.
+The result is the list of
 finished items in order; `index` counts from 1. Use `sequential: true` when
 items edit the same files. `until` sees the finished results under the step's
 own name and stops the rest once it holds. `group` and `call` take `for_each`
@@ -75,6 +77,10 @@ polish:
     until: ${step.approved}
     max: 5
 ```
+
+Reaching `max` returns the last result; it does not fail automatically. Follow the
+repeat with an acceptance switch and an explicit failure or escalation path so
+exhausted repairs cannot be mistaken for completion.
 
 ## Parallel work
 
@@ -117,10 +123,8 @@ test_module:
   input: {request: "Test ${message.module.name}."}
 ```
 
-The coordinator is a named agent whose definition includes the action tools:
-put `export {default} from '/opt/asys/asys-workers/extensions/bpmn.mjs';` in
-its `agents/NAME/extensions/` directory (the same extension serves BPMN
-ad-hoc subprocesses). It receives `list_actions`, `start_action` and
+The coordinator is a named project agent. Asys automatically supplies its
+action tools for YAML `choose` and BPMN ad-hoc subprocesses. It receives `list_actions`, `start_action` and
 `wait_action`; a call such as `{"action": "design_module", "input": {"module":
 {"name": "power"}}}` makes that input the action's `message`. An action runs
 once at a time; `sequential` allows one action at a time overall. Inside
@@ -130,6 +134,60 @@ action's input that does not evaluate is returned to the coordinator as a
 failed request, so it can correct its call. Actions are independent: there is
 no ordering between them, unlike sequence flows inside a BPMN ad-hoc
 subprocess.
+
+Once an action has started, its unhandled failure fails `choose` and cancels its
+coordinator and sibling work. It does not depend on the coordinator noticing the
+failed reply. An `on_error` on the action can explicitly handle that failure.
+Component shutdown preserves submitted jobs for recovery rather than cancelling
+them as action failures.
+
+## Communication and continuity
+
+A coordinator starts a peer action with `start_action`, for example
+`{"action":"consult","input":{"request":"Explain the interface constraint."}}`.
+Its input is the action's `message`; `wait_action` returns that worker's answer
+and evidence. Each turn can send another request with the previous reply. Expose
+needed peers as actions so routine clarification can go directly to its owner.
+There is no unsolicited delivery to an already-running peer or automatic inbox.
+
+Give continuing members stable `parameters.session` keys. This example uses a
+persistent surgeon and copilot conversation for one team; declare both workers
+in the selected project package:
+
+```yaml
+asys: workflow/1
+inputs:
+  request: {type: string}
+  team_id: {type: string}
+start: work
+steps:
+  work:
+    choose:
+      coordinator: surgeon
+      input:
+        request: '${request}'
+        parameters: {session: '${team_id}'}
+      actions: [consult]
+    next: done
+  consult:
+    run: copilot
+    input:
+      request: '${message.request}'
+      parameters: {session: '${team_id}'}
+  done: {end: Team assignment completed}
+```
+
+The selected agent asset name separates the two histories even with one team key.
+Reuse the key for later repairs in the same workspace. Serialize turns for one
+member: a concurrent session writer fails. Delegate production edits with one
+writer at a time and wait for all started work before finishing coordination.
+Keep shared decisions and handoffs in versioned files; private context remains
+with its member. Independent reviews can remain fresh.
+
+Senate provides a different communication policy: ordered public contributions,
+participant context retained across rounds, and a terminating princeps decision.
+Use it for bounded deliberation. Session continuation, action replies and Senate
+are separate choices; adding an extension is unnecessary for these built-in tools.
 
 ## Other workflow files
 
@@ -162,6 +220,20 @@ cool_down: {delay: PT10M, next: retry}
 `on_error` continues with the failure recorded as the step's result, with an
 `exception` field. Without it a failure fails the enclosing group, call or run,
 which `asys-run --resume` retries from the failed job, keeping finished work.
+
+An agent that cannot complete an assigned deliverable must return a nonempty
+`exception` with the cause, owner and remedy. `status: blocked` or a prose list of
+blockers with `exception: null` is still a successful job. Use such a null
+exception only for completed assignments, including negative reviews that route
+to repair; inability to execute the review is a failure. Planned later work can
+be reported separately as pending dependencies of an otherwise completed stage.
+Check structured readiness, published paths and versions before dependent work.
+
+An `end` with a label such as "Blocked" completes its scope successfully; labels
+do not declare failure. Similarly, a program's JSON `exception` alone does not
+fail a zero-exit program: its exit status is authoritative. Use a failing worker
+or program for an unresolved execution failure. Avoid `on_error` handlers that
+turn unfinished work into a successful ending.
 
 ## Messages and embedding
 

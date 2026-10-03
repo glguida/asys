@@ -8,7 +8,7 @@ worker. Requests and replies use isolated `world-JOB_ID` runtime sessions.
 The portable [world authoring guide](../../skills/asys-authoring/references/worlds.md)
 covers package creation, evaluators, the version-1 protocol and viewer hooks.
 The [full protocol](../../asys-swarm/WORLD.md) gives implementation limits and
-recovery details. `asys-workers add ENVIRONMENT swarm NAME` copies a complete
+recovery details. `asys-workers add PROJECT swarm NAME` copies a complete
 leaderboard starter; configure its evaluator before running.
 
 | Package | Observation policy | Evaluation |
@@ -51,13 +51,15 @@ From the repository root after building the images:
 
 ```sh
 tools/asys-run asys-workers/worlds/samples/route/env route-global \
+  --definitions asys-workers/worlds/samples/route \
   "Shorten the complete delivery loop while visiting every city once."
 tools/asys-run asys-workers/worlds/samples/route/env route-local \
+  --definitions asys-workers/worlds/samples/route \
   "Share useful route variants with nearby members and shorten the loop."
 tools/asys dashboard
 ```
 
-Installed copies live under `share/asys/workers/worlds/samples/route/env`.
+Installed copies live under `share/asys/workers/worlds/samples/route`.
 Copy them before adapting the evaluator. A workflow binds either named type
 with `{request: request}`. These programs verify execution and evaluation;
 they do not demonstrate superior model reasoning.

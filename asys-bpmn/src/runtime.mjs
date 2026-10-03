@@ -79,11 +79,14 @@ export class WorkflowRuntime {
     }
     const active = this.active.get(id);
     if (!TERMINAL.has(record.status) && active) return this.getRun({ id });
-    if (TERMINAL.has(record.status) && record.status !== 'failed') fail(`Cannot resume a ${record.status} run`, Code.FailedPrecondition);
+    if (record.status === 'completed') fail(`Cannot resume a ${record.status} run`, Code.FailedPrecondition);
     if (active) { await Promise.all([...active.pending]); await active.flush(); }
     // A stopped component may leave a running checkpoint before job failure is
     // recorded. Resume that checkpoint with fresh jobs, just like a failed run.
-    const recovery = record.status === 'failed' ? record.recovery : record;
+    // Older cancellations kept the interrupted definition on the run itself.
+    // New cancellations save it before aborting child execution.
+    const recovery = record.status === 'failed' ? record.recovery
+      : record.status === 'cancelled' ? record.recovery ?? record : record;
     if (!recovery?.definition) fail(`Run ${id} has no saved failure checkpoint`, Code.FailedPrecondition);
     const compatibility = await this.checkWorkflow(record);
     if (!compatibility.compatible) fail(`Environment ${record.environment} does not define job types: ${compatibility.missingTypes.join(', ')}`, Code.FailedPrecondition);
@@ -233,6 +236,11 @@ export class WorkflowRuntime {
       await run?.flush();
       return this.getRun({ id });
     }
+    if (!run) fail('Run has no active execution; recover it before cancelling', Code.FailedPrecondition);
+    await run.flush();
+    if (TERMINAL.has(record.status)) return this.getRun({ id });
+    const { recovery: _previous, ...point } = record;
+    record.recovery = clone(point);
     record.status = 'cancelled';
     run.abort.abort(new Error('Run cancelled'));
     run.definition.stop();

@@ -58,8 +58,8 @@ earlier on PATH. A release changes `VERSION` and
 | --- | --- |
 | `asys` | Initialize state, set models, inspect runs, dashboard, update and skill export |
 | `asys-run` | Execute workers/workflows, resume failed workflows or upgrade workflow components |
-| `asys-workers` | List/add/describe/edit worker definitions in an environment |
-| `asys-environment` | Import skills/Dockerfiles and edit environment files |
+| `asys-workers` | List/add/describe/edit project worker definitions |
+| `asys-environment` | Initialize environments, import skills/Dockerfiles and edit programs |
 | `asys-inference` | Configure and operate the provider network |
 | `asys-human-prompt` | Attach a terminal to human questions |
 
@@ -102,8 +102,8 @@ Initialization preserves state and starts no services.
 
 Without an explicit root, host tools use `ASYS_STATE_ROOT`, then
 `XDG_STATE_HOME/asys`, then `~/.local/state/asys`. Their `--root DIRECTORY` has
-that same meaning. `asys init` takes the directory positionally. Authoring
-commands take an environment directory and do not use state-root options.
+that same meaning. `asys init` takes the directory positionally. Worker authoring commands take a project definitions directory; environment
+authoring commands take an environment. Neither uses state-root options.
 
 For an existing shared Unix group:
 
@@ -149,7 +149,8 @@ saved dcomp system, normally `asys`. For another namespace, select it during
 `asys-inference init --system NAME` and use matching runner/Human options.
 
 ```sh
-asys-workers add ./env/development goal repair
+asys-environment init ./env/development
+asys-workers add ./project goal repair
 asys-run ./env/development repair "Implement and independently verify the change" \
   --workspace ./project
 asys-human-prompt
@@ -232,12 +233,15 @@ asys-run ENVIRONMENT WORKER REQUEST
 asys-run ENVIRONMENT WORKFLOW.yaml --input FILE   (or WORKFLOW.bpmn)
 asys-run --resume RUN
 asys-run --upgrade RUN
-asys-workers COMMAND ENVIRONMENT ...
+asys-workers COMMAND PROJECT ...
 asys-environment COMMAND ENVIRONMENT ...
 ```
 
-Existing 0.1.x environments keep their `workers.json` command bindings and
-`agents/` instructions in place; no manual relocation is required. Update host
+Keep ordinary command bindings in the environment. Move named `workers/`,
+`agents/` and `worlds/` into a project package, remove named dispatcher bindings
+from the environment and choose that package with `--definitions` when needed.
+The [migration guide](docs/workers-and-environments.md#migrate-existing-projects)
+covers shared extensions, coordinator tools and saved runs. Update host
 scripts to use the commands above. Use `workers/NAME.json` and `asys-workers`
 when authoring named workers; named workers share `{request, parameters?}` input.
 Senate and swarm workers require these named definitions. If upgrading from an

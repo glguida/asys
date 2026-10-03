@@ -1,6 +1,6 @@
 # Worker execution
 
-This component executes the environment's named agents, goals, Senates, swarms,
+This component executes project-defined agents, goals, Senates, swarms,
 programs and Human requests. Every assignment uses the ordinary runtime queue
 and supplied workspace. The workflow engine decides which assignments to submit;
 each worker owns the execution of its assigned algorithm.
@@ -8,10 +8,11 @@ each worker owns the execution of its assigned algorithm.
 ## Create and run
 
 ```sh
-asys-workers add ./env/development agent editor
-asys-workers add ./env/development goal repair
-asys-workers add ./env/development senate review
-asys-workers list ./env/development
+asys-environment init ./env/development
+asys-workers add ./project agent editor
+asys-workers add ./project goal repair
+asys-workers add ./project senate review
+asys-workers list ./project
 asys system-model set simple account/model
 asys-run ./env/development repair "Implement and verify the supplied specification" --workspace ./project
 ```
@@ -30,15 +31,19 @@ are installed with asys and exported by `asys skill DEST`.
 
 ## Environment and storage contract
 
-The image supplies `/opt/asys/environment`, including `workers.json`, named
-`workers/*.json`, agent prompts, skills, extensions and programs. Optional
+The image supplies `/opt/asys/environment`: program bindings, skills, shared
+extensions and installed programs. Run preparation separately snapshots project
+`workers/`, `agents/` and `worlds/` under `/opt/asys/definitions`;
+`ASYS_DEFINITIONS_DIR` selects those assets. Workflow-specific extension packages
+are installed in a derived environment image and selected by per-job metadata. Optional
 `tools.md` inventories installed tools for agent prompts. It does not install
 software or register a tool. A running component retains its image; new runs
 and workflow resumes rebuild the environment when it has a Dockerfile.
 
 | Location | Responsibility |
 | --- | --- |
-| Environment image | Reusable commands, definitions and agent knowledge |
+| Environment image | Reusable programs, skills and shared extensions |
+| Definitions mount | Saved named workers, role instructions and world rules |
 | Runtime queue | Assignment, ownership, cancellation and exit status |
 | Job directory | Input, result, transcript, logs, reports and scratch files |
 | Workspace | Project files and shared deliverables |
@@ -52,8 +57,8 @@ asys state containing runs, inference and Human records.
 ## Agent execution
 
 The Pi session combines the global [system prompt](src/system.md), environment
-`tools.md`, selected agent's optional prompt and memory, shared and agent-specific
-skills, and installed extensions. Unrelated agent resources are not loaded.
+`tools.md`, selected agent's optional prompt and memory, environment skills, role resources, and installed environment or workflow
+extensions. Unrelated agent resources are not loaded.
 Workspace files do not silently install extensions or replace the system prompt.
 The effective prompt and definition hashes are recorded with the job.
 
@@ -86,12 +91,28 @@ retries, compaction and diagnostics. `asys top RUN` and the dashboard
 read this saved evidence. Programs' stdout and structured results remain output,
 separate from agent conversations.
 
+## Communication and session continuity
+
+Workflow coordinators receive action tools automatically. `start_action` sends
+an assignment to an enabled action; `wait_action` returns its result. The action
+can run a peer worker, giving directed request/reply without a separate transport.
+Shared workspace records carry public team knowledge. An agent inbox for
+unsolicited messages is not provided by those calls.
+
+Ordinary agent jobs start fresh. `parameters.session` explicitly selects a
+continuing conversation in the workspace, scoped by agent asset name and session
+key. The dispatcher passes its saved file to the existing Pi session loader and
+holds a single-writer lock across process execution. An overlapping job fails
+rather than writing the same history. Per-job snapshots still record exactly
+what that job observed. Goal and Senate session policies are unchanged. See
+[the worker reference](../skills/asys-authoring/references/workers.md#agent).
+
 ## Algorithms and interfaces
 
 The agent, goal and Senate controllers live in this image. A goal independently
 verifies its workspace; a Senate deliberates through separate participant
 sessions. Their public contract is the named definition, used identically by
-standalone runs and BPMN jobs.
+standalone runs and YAML or BPMN jobs.
 
 A swarm owns identities, private memory, member decisions, scheduling and
 checkpoints. Its world runs in a separate component. Bounded model members

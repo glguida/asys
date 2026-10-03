@@ -78,7 +78,7 @@ semantics, matched-budget ablations and held-out evaluation protocols.
 | --- | --- | --- |
 | Host launcher/viewer | Launch, inspect, pause, resume, cancel | Runtime channel and saved run records |
 | `asys-swarm` worker | Population, private memory, scheduling, limits and durable turns | One ordinary runtime job |
-| Worker environment | Agent prompt, model and decision command | Existing `workers.json` |
+| Worker definitions | Agent prompt, model and decision policy | Project `workers/` and `agents/` |
 | Member execution | Observation/private memory to bounded actions/private memory | Supervised command inside the swarm job |
 | Inference service | Model catalogue and inference | Unchanged `cyclo.provider.v1.Provider` |
 | World service | Observations, schemas, rules, objective and artifacts | Versioned JSON protocol over a runtime channel |

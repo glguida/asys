@@ -11,9 +11,10 @@ From the repository root, create a fresh example directory:
 ```sh
 python3 asys-bpmn/examples/mixed-review/prepare.py /tmp/asys-mixed-review
 tools/asys-run /tmp/asys-mixed-review/environment \
-  asys-bpmn/examples/mixed-review/workflow.yaml \
+  /tmp/asys-mixed-review/workflow.yaml \
+  --definitions /tmp/asys-mixed-review \
   --workspace /tmp/asys-mixed-review/workspace \
-  --input asys-bpmn/examples/mixed-review/request.md \
+  --input /tmp/asys-mixed-review/request.md \
   --name mixed-review
 ```
 
@@ -23,7 +24,7 @@ the workflow, or follow the run:
 
 ```sh
 asys-flow-view -environment /tmp/asys-mixed-review/environment \
-  asys-bpmn/examples/mixed-review/workflow.yaml
+  /tmp/asys-mixed-review/workflow.yaml
 asys-flow-view -run RUN
 ```
 

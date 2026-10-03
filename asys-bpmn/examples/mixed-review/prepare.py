@@ -17,11 +17,14 @@ def prepare(destination, model=None):
         raise SystemExit(f'Refusing to overwrite existing directory: {destination}')
     environment = destination / 'environment'
     shutil.copytree(repository / 'asys-workers/env/default', environment)
-    route = repository / 'asys-workers/worlds/samples/route/env'
-    shutil.copytree(route / 'worlds', environment / 'worlds')
+    route = repository / 'asys-workers/worlds/samples/route'
+    shutil.copytree(route / 'worlds', destination / 'worlds')
+    shutil.copytree(repository / 'asys-workers/definitions/default/agents', destination / 'agents')
     (environment / 'programs').mkdir(exist_ok=True)
     shutil.copyfile(Path(__file__).with_name('compare.py'), environment / 'programs/compare.py')
     (environment / 'component.dcomp').write_text('docker asys-env-mixed-review\ninput cyclo.provider.v1.Provider inference\ninput asys.human.v1.Human human\n')
+    for filename in ('workflow.yaml', 'workflow.bpmn', 'request.md'):
+        shutil.copyfile(Path(__file__).with_name(filename), destination / filename)
     selected = {'model': model} if model else {}
     definitions = {
         'single': {'kind': 'agent', 'config': {'agent': 'general', 'maxSteps': 12, **selected}},
@@ -39,18 +42,18 @@ def prepare(destination, model=None):
     for name in ('route-global', 'route-local'):
         definition = json.loads((route / 'workers' / f'{name}.json').read_text())
         definition['description'] = 'Two model agents propose routes; the world validates and measures them.'
-        definition['config']['agents'] = {'count': 2, 'type': 'route-member'}
+        definition['config']['agents'] = {'count': 2, 'type': 'route-search'}
+        if model:
+            definition['config']['model'] = model
         definition['config']['limits'].update(turns=4, decisions=8, concurrency=2, seconds=240, jobSeconds=90)
         definitions[name] = definition
     types = {}
     for name, definition in definitions.items():
-        save(environment / 'workers' / f'{name}.json', {'version': 1, **definition})
-        types[name] = {'command': ['/opt/asys/asys-workers/tools/asys-worker', '--definition', f'/opt/asys/environment/workers/{name}.json']}
-    types['route-member'] = {'command': ['/opt/asys/asys-workers/tools/asys-swarm-agent', '--agent', 'route-search', *(['--model', model] if model else [])]}
+        save(destination / 'workers' / f'{name}.json', {'version': 1, **definition})
     types['program'] = {'command': ['/opt/asys/asys-workers/tools/asys-program']}
     types['human'] = {'command': ['/opt/asys/asys-workers/tools/asys-human']}
     save(environment / 'workers.json', {'version': 1, 'name': 'mixed-review', 'description': 'Parallel model swarms, verified goal, Senate and human revision.', 'types': types})
-    prompt = environment / 'agents/route-search/prompt.md'
+    prompt = destination / 'agents/route-search/prompt.md'
     prompt.parent.mkdir(parents=True)
     prompt.write_text('You are a route-search specialist. Minimize closed Manhattan distance over the observed cities, visiting each exactly once. Propose a complete candidate tour using the world action schema. Compare the measured baseline and any observed artifacts. Use geometric reasoning and keep memory concise.\n')
     workspace = destination / 'workspace'

@@ -44,7 +44,9 @@ class RunView:
             self.workflows[key].calls = {ref: self.workflows[target] for ref, target in file.get('calls', {}).items()}
         record = json.loads((self.directory / 'run.json').read_text())
         environment = record.get('environment_directory')
-        self.kinds = flow.worker_kinds(environment) if environment and Path(environment).is_dir() else {}
+        self.kinds = record.get('worker_kinds', {})
+        if not self.kinds and environment and Path(environment).is_dir():
+            self.kinds = flow.worker_kinds(environment)
         self.after, self.channel_after = 0, 0
         self.steps = {}          # (file, step) -> what its events said
         self.frames = {}         # frame -> its file, from step events, for job events which omit it

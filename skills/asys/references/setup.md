@@ -117,6 +117,8 @@ then upgrades them onto the new release; see
 and `--force`. `asys version` then shows whether every service is current.
 
 The 0.2.0 installer removes specialized host launchers; use `asys-run` throughout.
-Existing 0.1.x `workers.json` command bindings and `agents/` instructions stay in
-place. Named worker definitions are the authoring format for new workers; there
-is no required relocation of existing environment files.
+Existing ordinary program bindings remain in the environment. Move named
+`workers/`, `agents/` and `worlds/` into a project definitions package and remove
+named dispatcher bindings from the environment. See [environment migration](../../asys-authoring/references/environments.md#migrate-an-environment-containing-worker-definitions)
+in the portable authoring guide. Resume preserves already saved definitions; new runs use the
+selected package. Refresh exported skill copies deliberately after reviewing local edits.

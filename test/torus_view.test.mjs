@@ -32,7 +32,7 @@ test('member layout is deterministic across map insertion order and preserves ac
   assert.equal(JSON.stringify(positions),original);
 });
 test('route sample keeps the same torus renderer',async()=>{
-  assert.equal(await readFile(viewURL,'utf8'),await readFile(new URL('../asys-workers/worlds/samples/route/env/worlds/torus/view.mjs',import.meta.url),'utf8'));
+  assert.equal(await readFile(viewURL,'utf8'),await readFile(new URL('../asys-workers/worlds/samples/route/worlds/torus/view.mjs',import.meta.url),'utf8'));
 });
 
 class CDP {

@@ -16,26 +16,36 @@ combine different worker kinds and programs in the same environment.
 | --- | --- |
 | Dependencies and installed programs | `ENVIRONMENT/Dockerfile` |
 | Component interfaces | `ENVIRONMENT/component.dcomp` |
-| Job names and command vectors | `ENVIRONMENT/workers.json` |
-| Named worker behavior | `ENVIRONMENT/workers/NAME.json` |
-| Reusable agent instructions | `ENVIRONMENT/agents/NAME/prompt.md` |
+| Program names and command vectors | `ENVIRONMENT/workers.json` |
+| Named worker behavior | `PROJECT/workers/NAME.json` |
+| Reusable agent instructions | `PROJECT/agents/NAME/prompt.md` |
 | Shared tool knowledge | `ENVIRONMENT/skills/NAME/` |
 | Deterministic checks | `ENVIRONMENT/programs/` |
-| World rules and evaluation | `ENVIRONMENT/worlds/NAME/component/` |
+| World rules and evaluation | `PROJECT/worlds/NAME/component/` |
+| Workflow extension requirements | `workflow.yaml` top-level `extensions` |
 | Sequencing and handoffs | `workflow.yaml` (steps name worker types; no code) |
 | Project inputs and deliverables | Separately selected workspace |
 | Dashboard presentation | Design package with `design.json` and CSS |
 
-`asys-workers add ENVIRONMENT KIND NAME` creates a worker and missing environment
-files, preserving existing assets. `KIND` is `agent`, `goal`, `senate` or `swarm`.
+`asys-workers add PROJECT KIND NAME` creates a project worker definition and its role or world assets,
+preserving existing files. It does not create or change an environment. `KIND` is `agent`, `goal`, `senate` or `swarm`.
 Configure the generated files before declaring the worker ready.
 
+Create the software environment with `asys-environment init ENVIRONMENT`.
+Worker packages default to the workflow directory for workflows and to the
+workspace for standalone workers; `--definitions PROJECT` selects another package.
 Launch with `asys-run ENVIRONMENT WORKER REQUEST` or
 `asys-run ENVIRONMENT WORKFLOW.yaml --input FILE` (BPMN files still run). A workflow is a run definition,
 not another named worker kind. Programs and Human handlers are ordinary command
 bindings in `workers.json`.
 
 ## Define and check the contract
+
+Keep reusable role prompts short and focused. Put sequencing, task inputs,
+handoffs and acceptance conditions in the workflow. Opt into `parameters.session`
+when a named agent needs continuity across jobs; give each member a stable key
+and serialize its turns. Request/reply uses coordinator action tools; Senate
+provides bounded deliberation. See [communication and continuity](references/advanced-workflows.md#communication-and-continuity).
 
 Specify deliverables, file ownership for concurrent writers, result fields and
 the checks establishing success. Jobs share the actual workspace; asys does not
@@ -46,6 +56,9 @@ Use the same named definitions standalone and in workflows. Named workers accept
 `{request, parameters?}`. Programs may define their own input schema. Stdout is a
 log; structured output goes to `ASYS_RESULT`. A worker exception is execution
 failure; a completed negative review is a successful result for a revision branch.
+An unfinished assignment or unavailable assigned prerequisite needs a nonempty
+`exception`; a prose blocker or `status: blocked` with `exception: null` does not
+fail a job. Gate dependent work on published deliverables and checked versions.
 
 Give Senate members professional responsibilities such as Seasoned engineer,
 Numerical analyst and Verification engineer. Preserve the princeps senatus's

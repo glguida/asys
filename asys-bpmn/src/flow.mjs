@@ -34,6 +34,13 @@ export function flowArtifact(workflow) {
   }
   for (const [key, file] of Object.entries(workflow.files)) {
     if (!object(file?.data) || file.data.asys !== FORMAT || !object(file.data.steps)) throw new Error(`${key} is not a ${FORMAT} file`);
+    if (Object.keys(file.data.extensions ?? {}).length && !object(file.extensions)) {
+      throw new Error(`${key}: workflow extensions require asys-run preparation`);
+    }
+    if (file.extensions !== undefined && (!object(file.extensions) || Object.values(file.extensions).some(paths =>
+      !Array.isArray(paths) || paths.some(path => typeof path !== 'string' || !path.startsWith('/opt/asys/workflow-extensions/'))))) {
+      throw new Error(`${key}: invalid prepared workflow extensions`);
+    }
     for (const ref of Object.values(file.calls ?? {})) if (!object(workflow.files[ref])) throw new Error(`${key} calls a missing file ${ref}`);
     // Names were checked by the host; syntax is checked here, by the parser
     // that evaluates them, before any job runs.
@@ -603,6 +610,7 @@ export class FlowExecution {
       job = this.record.jobs[key] = { id: randomUUID().replaceAll('-', ''), activityId: activity, type: step.run, args, input,
         status: 'publishing', metadata: { name, workflow_id: this.record.workflowId, run_id: this.record.id,
           environment: this.record.environment, activity_id: activity, execution_id: key, file: frame.scope.file,
+          extensions: this.document.files[frame.scope.file].extensions?.[step.run] ?? [],
           ...(item && { item }), ...metadata } };
       this.event('job.created', activity, { jobId: job.id, type: job.type, executionId: key, frame: frame.id, workspace: this.record.workspace });
       await this.checkpoint();

@@ -20,7 +20,8 @@ different environment per child.
 
 Produce the `parts` collection in an earlier job or data mapping. The request
 Markdown does not become a collection automatically. Every instance gets a
-fresh job, while results retain collection order. Set `isSequential="true"`
+new job, while results retain collection order. A named agent can reuse a
+conversation through `parameters.session`; use separate keys for independent items. Set `isSequential="true"`
 when instances edit the same files. Parallel instances are not a worker-pool
 size setting.
 
@@ -33,14 +34,8 @@ explicit in the process.
 ## Agent-selected work
 
 An `adHocSubProcess` can bind its own coordinator job and contain ordinary bound
-child activities. Define a named coordinator agent and put this in its
-`agents/NAME/extensions/bpmn.mjs`:
-
-```js
-export {default} from '/opt/asys/asys-workers/extensions/bpmn.mjs';
-```
-
-The extension supplies `list_actions`, `start_action`, and `wait_action`. A call
+child activities. Define a named project coordinator agent. Asys automatically
+supplies `list_actions`, `start_action`, and `wait_action`. A call
 like `{"action":"design_module","input":{"module":{"name":"power"}}}`
 makes that input available to the child's binding as `message.module.name`.
 Do not add another `message` wrapper unless the binding expects it.
