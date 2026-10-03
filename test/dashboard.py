@@ -10,7 +10,7 @@ import unittest
 from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'python'), str(ROOT / 'asys-runtime')]
+sys.path[:0] = [str(ROOT / '.host-deps'), str(ROOT / 'python'), str(ROOT / 'asys-runtime')]
 from asys.dashboard import Dashboard, DashboardData, MEMBER_ATTEMPTS, SWARM_ATTEMPTS, TRANSCRIPT_CHARACTERS, WORLD_ARTIFACT_BYTES, saved_messages
 from asys.dashboard_design import Design
 from asys.transcript import render
@@ -389,6 +389,69 @@ class DashboardTests(unittest.TestCase):
         (directory / 'stdout.log').symlink_to(private / 'agent.json')
         with self.assertRaises(ValueError):
             self.data.member('workflow-run', 'child-1', 'agent-001')
+
+    def test_native_workflow_shows_saved_steps_and_structural_failures(self):
+        (self.run / 'workflow/workflow.bpmn').unlink()
+        save(self.run / 'workflow/workflow.json', {'root': 'main.yaml', 'files': {
+            'main.yaml': {'data': {'name': 'Saved native workflow', 'start': 'project', 'steps': {
+                'project': {'choose': {'coordinator': 'producer', 'actions': ['architecture', 'teams']}},
+                'architecture': {'run': 'architect'},
+                'teams': {'group': {'start': 'build', 'steps': {
+                    'build': {'call': 'team.yaml', 'input': {}, 'for_each': '${message.teams}'}}}}}},
+                'calls': {'team.yaml': 'team.yaml'}},
+            'team.yaml': {'data': {'start': 'implement', 'steps': {'implement': {'run': 'surgeon'}}}, 'calls': {}}}})
+        events = [
+            {'sequence': 1, 'type': 'step.completed', 'activityId': 'architecture',
+             'data': {'frame': 'f1', 'file': 'main.yaml'}},
+            {'sequence': 2, 'type': 'step.failed', 'activityId': 'teams/build',
+             'data': {'frame': 'f2', 'file': 'main.yaml'}}]
+        journal = self.run / 'events.jsonl'
+        journal.write_text(''.join(json.dumps(event) + '\n' for event in events))
+        graph = self.data.run('workflow-run')['workflow']
+        nodes = {node['id']: node for node in graph['nodes']}
+        self.assertEqual(graph['format'], 'workflow/1')
+        self.assertEqual(nodes['project']['workerType'], 'producer')
+        self.assertEqual(nodes['architecture']['status'], 'completed')
+        self.assertEqual(nodes['teams/build']['status'], 'failed')
+        self.assertEqual(nodes['teams/build']['calledElement'], 'team.yaml')
+        self.assertEqual(nodes['teams/build']['scope'], 'teams')
+        self.assertTrue(any(edge['source'] == 'project' and edge['target'] == 'architecture'
+                            for edge in graph['edges']))
+        # State persists beyond the recent-events display window without replaying logs.
+        with journal.open('a') as stream:
+            for sequence in range(3, 110):
+                stream.write(json.dumps({'sequence': sequence, 'type': 'run.recovered'}) + '\n')
+        nodes = {node['id']: node for node in self.data.run('workflow-run')['workflow']['nodes']}
+        self.assertEqual(nodes['architecture']['status'], 'completed')
+        self.assertEqual(nodes['teams/build']['status'], 'failed')
+        reader = self.data.workflows['workflow-run']
+        self.assertEqual(reader.mirror_position, journal.stat().st_size)
+        # An unfinished append must be consumed only when its line becomes durable.
+        event = json.dumps({'sequence': 110, 'type': 'step.started', 'activityId': 'teams/build',
+                            'data': {'frame': 'f3', 'file': 'main.yaml'}})
+        with journal.open('a') as stream:
+            stream.write(event)
+        self.assertEqual(reader.states()['teams/build']['state'], 'failed')
+        with journal.open('a') as stream:
+            stream.write('\n')
+        self.assertEqual(reader.states()['teams/build']['state'], 'running')
+
+    def test_resumed_native_run_exposes_old_and_replacement_jobs(self):
+        request = json.loads((self.queue / 'request.json').read_text())
+        request['metadata'] = {'activity_id': 'project', 'file': 'main.yaml', 'worker_kind': 'agent'}
+        save(self.queue / 'request.json', request)
+        save(self.queue / 'state.json', {'id': 'child-1', 'type': 'producer', 'status': 'cancelled',
+                                        'submitted_at': '2026-10-03T07:00:00Z'})
+        replacement = self.queue.parent / 'resumed-producer'
+        save(replacement / 'request.json', {'id': 'resumed-producer', 'type': 'producer',
+            'directory': '../../../jobs/resumed-producer', 'workspace': '../../../workspace', 'metadata': {
+                'activity_id': 'project', 'file': 'main.yaml', 'retry_of': 'child-1', 'worker_kind': 'agent'}})
+        save(replacement / 'state.json', {'id': 'resumed-producer', 'type': 'producer', 'status': 'running',
+                                          'submitted_at': '2026-10-03T08:00:00Z'})
+        save(self.run / 'jobs/resumed-producer/worker.json', {'kind': 'agent'})
+        payload = self.data.run('workflow-run')
+        self.assertEqual([job['id'] for job in payload['jobs']], ['child-1', 'resumed-producer'])
+        self.assertEqual(payload['jobs'][1]['metadata']['retry_of'], 'child-1')
 
     def test_workflow_conditions_are_saved_definition_facts(self):
         (self.run / 'workflow/workflow.bpmn').write_text(

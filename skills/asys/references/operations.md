@@ -44,6 +44,13 @@ the configured name. Select a participant for their contributions. Swarm frames
 replay recorded world state; member selection changes evidence without scrolling
 the page. Open transcript is the explicit navigation action.
 
+The workflow diagram uses the run's saved YAML or BPMN definition. YAML step
+states also show failed groups and calls that created no job. Resumed job
+replacements appear on their existing step, and earlier transcripts remain in
+the job list. Selecting a live job follows its replacement; selecting an already
+finished job keeps that historical transcript selected. Restart the dashboard
+process after installing host changes, then reload its browser page.
+
 Freeze display stops polling only. Pause/resume/cancel are separate execution
 controls, available according to the selected job. Historical world views keep
 their renderer version; custom renderers should consume the theme context to
@@ -175,7 +182,10 @@ asys-run --resume RUN
 
 Correct the cause first: tools, configuration, inputs, component availability or
 a domain check. Resume uses the saved workflow, workspace, environment location, system
-and dcomp settings. It can rebuild an environment after a tool fix. Replacement
+and dcomp settings. An unchanged environment reuses its cached image; changed
+context files or ASYS base images trigger a build. The first launch after the
+cache is installed records its inputs with one build. It can rebuild an
+environment after a tool fix. Replacement
 jobs get new IDs; failed job evidence remains.
 
 Resume applies to recoverable workflow state and must not replace a running

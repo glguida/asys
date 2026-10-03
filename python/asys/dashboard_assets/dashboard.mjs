@@ -121,11 +121,38 @@ export function workflowKind(node, job) {
 
 export function workflowJob(node, jobs) {
   const identity=job=>job.metadata?.bpmn?.id??job.metadata?.activity_id??job.activityId;
-  return jobs.findLast(job=>identity(job)===node.id)??jobs.findLast(job=>identity(job)==null
+  const candidates=node.file?jobs.filter(job=>job.metadata?.file===node.file):jobs;
+  return candidates.findLast(job=>identity(job)===node.id)??candidates.findLast(job=>identity(job)==null
     &&(job.metadata?.name===node.id||job.name===node.id||job.name===node.name));
 }
 
+export function selectedJob(jobs, identity, {follow = false, automatic = follow} = {}) {
+  let current=jobs.find(job=>job.id===identity);
+  if(current&&!follow)return current.id;
+  const seen=new Set();let replaced=false;
+  while(current&&!seen.has(current.id)) {
+    seen.add(current.id);
+    const replacement=jobs.findLast(job=>job.metadata?.retry_of===current.id);
+    if(!replacement)break;
+    current=replacement;replaced=true;
+  }
+  if(current&&(replaced||!automatic||active(current.status)))return current.id;
+  return (jobs.find(job=>active(job.status))??jobs.at(-1))?.id??null;
+}
+
 export function describeWorkflowNode(node, edges = []) {
+  if(node.kind) {
+    const descriptions={run:'Worker step. Select it to inspect its latest execution and output.',
+      choose:'Coordinator step. Its worker selects the available actions and receives their results.',
+      group:'Group. Runs its nested steps in their shared scope.',
+      repeat:'Repeat. Runs its step until the condition is satisfied or its attempt limit is reached.',
+      parallel:'Parallel. Starts its configured branches and waits for them before continuing at the join.',
+      switch:'Switch. Selects the first matching condition, or its default route.',
+      call:`Call. Runs the saved workflow ${node.calledElement??'selected by its definition'}.`,
+      end:'End. Completes this workflow scope.',wait:'Wait. Awaits its configured message.',
+      delay:'Delay. Waits for its configured duration.',compensate:'Compensate. Runs recorded undo work.'};
+    return descriptions[node.kind]??'Workflow step. Its saved definition determines execution.';
+  }
   const kind = String(node.type ?? '').toLowerCase();
   const incoming = edges.filter(edge => edge.target === node.id).length;
   const outgoing = edges.filter(edge => edge.source === node.id).length;
@@ -293,7 +320,7 @@ export function startDashboard(document, window) {
   const state = {runs: [], runId: null, jobId: null, generation: 0, frozen: false, pending: false,
     refreshing: false, stopped: false, renderer: null, rendererURL: null, rendererKey: null,
     renderEpoch: 0, frames: [], world: null, replay: null, event: null, control: {}, timer: null,
-    job:null,member:null,memberEpoch:0,consoleTab:'transcript',consoleSource:'job',consoleText:{},follow:true,
+    job:null,jobs:[],member:null,memberEpoch:0,consoleTab:'transcript',consoleSource:'job',consoleText:{},follow:true,autoJob:true,followReplacement:false,
     inspection:null,expanded:new Set(['$']),overviewExpanded:false,frameSignature:null,
     systemFilter:new URL(window.location.href).searchParams.get('system')??'',senateParticipant:null,
     transcriptPayload:null,sourceContext:null,sourceId:null,sourceEpoch:0,sourcePending:null,sources:[],outputRecords:[],transcriptMessages:null,messagesNotice:''};
@@ -565,6 +592,8 @@ export function startDashboard(document, window) {
     if (state.pinnedRun) id = state.pinnedRun; // A dashboard for one run never leaves it.
     state.senateParticipant=null;
     resetSource();state.generation++; state.runId = id; state.jobId = jobId; state.event = null;
+    state.autoJob=!jobId;
+    state.jobs=[];state.followReplacement=jobId?null:false;
     state.job=null;state.inspection=null;state.member=null;state.memberEpoch++;state.consoleSource='job';state.overviewExpanded=false;
     disposeWorld(); updateHash();
     $('#detail').hidden = !id;
@@ -578,6 +607,8 @@ export function startDashboard(document, window) {
   }
   function selectJob(id) {
     state.senateParticipant=null;
+    state.autoJob=false;
+    state.followReplacement=active(state.jobs.find(job=>job.id===id)?.status??'done');
     if (id === state.jobId) {selectMember(null);return;}
     resetSource();state.generation++; state.jobId = id; disposeWorld(); updateHash();
     state.job=null;state.inspection=null;state.member=null;state.memberEpoch++;state.consoleSource='job';
@@ -702,7 +733,8 @@ export function startDashboard(document, window) {
         const work=workflowKind(node,job);
         const item = svg('g', {transform: `translate(${node.x},${node.y})`});
         item.append(svg('rect',{x:-100,y:-32,width:200,height:104,class:'workflow-node-hit'}));
-        const name = node.name ?? node.id, label = `${name}: ${friendly(job?.status ?? node.type ?? 'step')}`;
+        const status=job?.status??node.status;
+        const name = node.name ?? node.id, label = `${name}: ${friendly(status ?? node.type ?? 'step')}`;
         item.append(svg('title', {}, label));
         const type = String(node.type ?? '').toLowerCase();
         if (type.includes('event')) item.append(svg('line', {x1: 0, x2: 0, y1: -12, y2: 8, stroke: theme.inchiostro, 'stroke-width': 2}));
@@ -711,12 +743,17 @@ export function startDashboard(document, window) {
         const lines=workflowLabel(name);
         for(const [index,line]of lines.entries())item.append(svg('text', {x: 0, y: 23+index*15, fill: theme.inchiostro, 'font-size': 12, 'font-weight': 700, 'text-anchor':'middle'},line));
         const caption=23+lines.length*15;
-        item.append(svg('text', {x: 0, y: caption+3, fill: theme.inchiostro, 'font-size': 11, 'text-anchor':'middle'}, type.includes('task')?`${work} · ${friendly(job?.status??'Not started')}`:friendly(node.type??'step')));
+        item.append(svg('text', {x: 0, y: caption+3, fill: theme.inchiostro, 'font-size': 11, 'text-anchor':'middle'},
+          type.includes('task')||node.workerType?`${work} · ${friendly(status??'Not started')}`:
+          node.kind?`${friendly(node.kind)} · ${friendly(status??'Not started')}`:friendly(node.type??'step')));
         item.setAttribute('role', 'button');item.setAttribute('tabindex', '0');item.setAttribute('aria-label',label);item.dataset.node=node.id;item.style.cursor='pointer';
         const choose=()=>{
           if(job)selectJob(job.id);
-          inspect({title:name,description:`${describeWorkflowNode(node,layout.edges)}${!job&&type.includes('task')?' This task has not started; its execution output will appear when it runs.':''}`,data:{type:node.type,id:node.id,worker:node.workerType??job?.type,
+          inspect({title:name,description:`${describeWorkflowNode(node,layout.edges)}${!job&&type.includes('task')?
+            node.status==='failed'?' The engine failed this step before creating a worker job. See the run events for its error.':
+            ' No worker job is recorded for this step yet.':''}`,data:{type:node.type,id:node.id,worker:node.workerType??job?.type,
             scope:node.scope,attachedToRef:node.attachedToRef,calledElement:node.calledElement,eventDefinitions:node.eventDefinitions,
+            ...(node.kind?{kind:node.kind,file:node.file,recordedState:node.status}:{}),
             execution:job?{status:job.status,activity:job.detail,job:job.id}:null,
             incoming:layout.edges.filter(edge=>edge.target===node.id),outgoing:layout.edges.filter(edge=>edge.source===node.id),defaultFlow:node.defaultFlow??null}});
         };
@@ -729,7 +766,7 @@ export function startDashboard(document, window) {
     });
     const root = $('#workflow svg');
     workflowViewport.update(root, {width: Number(root.getAttribute('width')), height: Number(root.getAttribute('height'))},
-      JSON.stringify([state.runId, workflow]));
+      JSON.stringify([state.runId, nodes.map(node=>[node.id,node.name,node.type,node.scope]),workflow.edges,workflow.attachments]));
   }
   function section(title, body) {
     const item = element('section', 'typed-section'); item.append(element('h4', null, title), body); return item;
@@ -936,8 +973,12 @@ export function startDashboard(document, window) {
         const detail = await api(base);
         if (generation !== state.generation) return;
         const jobs = detail.jobs ?? [];
-        if (!jobs.some(job => job.id === state.jobId)) {
-          state.jobId = (jobs.find(job => active(job.status)) ?? jobs[0])?.id ?? null;
+        state.jobs=jobs;
+        if(state.followReplacement===null)state.followReplacement=active(jobs.find(job=>job.id===state.jobId)?.status??'done');
+        const nextJob=selectedJob(jobs,state.jobId,{follow:state.autoJob||state.followReplacement,automatic:state.autoJob});
+        if (nextJob!==state.jobId) {
+          resetSource();disposeWorld();state.job=null;state.member=null;state.memberEpoch++;
+          state.jobId=nextJob;
           updateHash();
         }
         renderRun(detail);

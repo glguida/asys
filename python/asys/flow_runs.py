@@ -48,6 +48,7 @@ class RunView:
         if not self.kinds and environment and Path(environment).is_dir():
             self.kinds = flow.worker_kinds(environment)
         self.after, self.channel_after = 0, 0
+        self.mirror_position, self.mirror_inode = 0, None
         self.steps = {}          # (file, step) -> what its events said
         self.frames = {}         # frame -> its file, from step events, for job events which omit it
         self.outputs = {}        # job ID -> its transcript reader, kept between polls
@@ -63,13 +64,18 @@ class RunView:
 
     def poll(self, file=None):
         file = self._file(file)
-        for event in self._events():
-            self._consume(event)
+        states = self.states(file)
         record = self.runs.snapshot(self.directory)
         return {'run': {'id': record['id'], 'name': record['name'], 'status': record['status'],
                         'error': record.get('error', ''), 'directory': str(self.directory)},
-                'file': file,
-                'states': {step: self._state(entry) for (owner, step), entry in self.steps.items() if owner == file}}
+                'file': file, 'states': states}
+
+    def states(self, file=None):
+        """Step states from the same saved events used by every native viewer."""
+        file = self._file(file)
+        for event in self._events():
+            self._consume(event)
+        return {step: self._state(entry) for (owner, step), entry in self.steps.items() if owner == file}
 
     def view(self, file=None):
         """One file of the run: its graph and its steps' states."""
@@ -176,12 +182,23 @@ class RunView:
     def _events(self):
         mirror = self.directory / 'events.jsonl'
         if mirror.is_file():
-            with mirror.open(encoding='utf-8') as stream:
-                for line in stream:
+            info = mirror.stat()
+            inode = (info.st_dev, info.st_ino)
+            if inode != self.mirror_inode or info.st_size < self.mirror_position:
+                self.mirror_position, self.mirror_inode = 0, inode
+            with mirror.open('rb') as stream:
+                stream.seek(self.mirror_position)
+                while True:
+                    line = stream.readline(8 * 1024 * 1024 + 1)
+                    if len(line) > 8 * 1024 * 1024:
+                        raise ValueError('Workflow event exceeds 8 MiB')
+                    if not line or not line.endswith(b'\n'):
+                        break  # Keep an unfinished append for the next poll.
+                    self.mirror_position = stream.tell()
                     try:
                         yield json.loads(line)
                     except ValueError:
-                        continue  # a line being written
+                        continue
         for path in sorted((self.directory / 'runtime/channels/workflow/out').glob('[0-9]*.json'),
                            key=lambda path: int(path.stem)):
             if int(path.stem) <= self.channel_after:

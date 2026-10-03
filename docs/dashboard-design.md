@@ -2,10 +2,15 @@
 
 The dashboard separates execution records, interaction and presentation.
 `python/asys/dashboard.py` serves saved run/job data and scoped controls.
-`dashboard_workflow.py` projects saved BPMN connections and activity metadata;
-it does not decide which paths execute. Boundary attachments are separate from
+`dashboard_workflow.py` projects saved YAML workflows and BPMN connections;
+it does not decide which paths execute. Native graphs and step states use the
+same `RunView` as the other workflow viewers, with incremental event reads.
+Failed groups and calls appear even when validation prevents a job being created.
+Boundary attachments are separate from
 sequence flows, and nested activities retain their scope IDs. Task selection
-uses recorded activity IDs before historical label fallbacks. Worker kinds are
+uses recorded activity IDs and saved file identities before historical label fallbacks.
+Resume replacements appear on the same step; every earlier job remains accessible.
+Worker kinds are
 saved during environment preparation so pending named tasks keep their colors.
 `dashboard_assets/dashboard.mjs` coordinates selection, workflow layout,
 transcripts, replay and the shared inspector. `designs/default` owns the default
@@ -35,7 +40,9 @@ panel on narrow screens. Selecting a swarm member changes evidence without
 scrolling away; Open transcript is the navigation action.
 
 Polling preserves focus, page position, console scroll, selections and expanded
-fields. Identical saved frames do not rebuild world DOM. Freeze display pauses
+fields. Automatic selection follows current work and resumed replacements.
+Selecting a live job follows its replacement; selecting a historical job keeps
+that transcript selected. Identical saved frames do not rebuild world DOM. Freeze display pauses
 polling only. Execution pause/resume/cancel use separately labeled controls.
 Dragging a text selection beyond the console scrolls that box, not the document.
 

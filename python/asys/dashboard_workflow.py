@@ -1,8 +1,35 @@
-"""Project saved BPMN connections for display without interpreting execution."""
+"""Project saved workflow connections for display without interpreting execution."""
 import xml.etree.ElementTree as ET
 
 BPMN = 'http://www.omg.org/spec/BPMN/20100524/MODEL'
 SCOPES = {'process', 'subProcess', 'adHocSubProcess', 'transaction'}
+
+
+def native_graph(view, worker_kinds):
+    """Adapt the shared workflow/1 graph and recorded states for the dashboard."""
+    diagram, states = view.graph(), view.states()
+    types = {'run': 'task', 'choose': 'adHocSubProcess', 'group': 'subProcess',
+             'repeat': 'subProcess', 'parallel': 'parallelGateway', 'switch': 'exclusiveGateway',
+             'call': 'callActivity', 'end': 'endEvent', 'wait': 'intermediateCatchEvent',
+             'delay': 'intermediateCatchEvent'}
+    nodes = []
+    for step in diagram['nodes']:
+        state = states.get(step['id'], {})
+        node = {'id': step['id'], 'name': step['step'], 'type': types.get(step['kind'], 'task'),
+                'kind': step['kind'], 'scope': step['scope'], 'file': view.root,
+                'status': {'done': 'completed', 'waiting': 'not started'}.get(state.get('state'), state.get('state'))}
+        if step.get('worker'):
+            node.update(workerType=step['worker'], workerKind=worker_kinds.get(step['worker']))
+        if step.get('call'):
+            node['calledElement'] = step['call']
+        if step.get('for_each'):
+            node['for_each'] = True
+        nodes.append(node)
+    edges = [{'id': f'edge:{index}', 'source': edge['from'], 'target': edge['to'],
+              'name': edge.get('label'), 'role': edge['role']}
+             for index, edge in enumerate(diagram['edges'])]
+    return {'source': 'saved-definition', 'format': 'workflow/1', 'nodes': nodes,
+            'edges': edges, 'attachments': []}
 
 
 def graph(source, worker_kinds):

@@ -19,7 +19,8 @@ from .state import state_root
 from .transcript import EventOutput, JobOutput, fields, render, render_live, session_entries
 from .world_history import WorldHistory
 from .dashboard_design import Design, DEFAULT_DESIGN, asset as design_asset
-from .dashboard_workflow import graph as workflow_graph
+from .dashboard_workflow import graph as workflow_graph, native_graph
+from .flow_runs import RunView
 
 ASSETS = Path(__file__).with_name('dashboard_assets')
 MEMBER_ATTEMPTS = 100
@@ -140,6 +141,8 @@ class DashboardData:
         self.runs = Runs(state_root('runs', root=self.root))
         self.histories = {}
         self.transcripts = {}
+        self.workflows = {}
+        self.workflow_lock = threading.Lock()
         # A dashboard for one run resolves it once, so "latest" or a prefix
         # cannot later select another run; every endpoint enforces the scope.
         self.run_id = None
@@ -197,7 +200,17 @@ class DashboardData:
         worker_kinds = {job['type']: job['kind'] for job in jobs if job.get('type')}
         worker_kinds.update(record.get('worker_kinds', {}))
         result = {'run': record, 'jobs': jobs, 'events': recent_events(directory / 'events.jsonl')}
-        # This graph is presentation only. Status always comes from runtime jobs.
+        # Graphs use saved definitions; jobs and engine events supply status.
+        native = directory / 'workflow/workflow.json'
+        if native.is_file():
+            try:
+                with self.workflow_lock:
+                    if identity not in self.workflows:
+                        self.workflows[identity] = RunView(directory, root=self.root)
+                    result['workflow'] = native_graph(self.workflows[identity], worker_kinds)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                result['workflow'] = {'error': str(error), 'nodes': [], 'edges': []}
+            return result
         workflow = directory / 'workflow/workflow.bpmn'
         if not workflow.is_file():
             workflow = directory / 'workflow.bpmn'

@@ -7,8 +7,32 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
-import {active, describeWorkflowNode, eventDescription, filteredRuns, frameIndex, jsonSummary, kindOf, messageDisplay, messageHeading, messageSections, messageValue, needsAttention, rendererURL, sourceLabel, theme, workflowLayout, worldArtifactReader}
+import {active, describeWorkflowNode, eventDescription, filteredRuns, frameIndex, jsonSummary, kindOf, messageDisplay, messageHeading, messageSections, messageValue, needsAttention, rendererURL, selectedJob, sourceLabel, theme, workflowJob, workflowLayout, worldArtifactReader}
   from '../python/asys/dashboard_assets/dashboard.mjs';
+
+test('automatic job selection follows resumed replacements while manual history remains selected', () => {
+  const jobs=[{id:'organise',status:'done'}, {id:'old',status:'cancelled'},
+    {id:'new',status:'running',metadata:{retry_of:'old'}}, {id:'architecture',status:'done'}];
+  assert.equal(selectedJob(jobs,'old',{follow:true}),'new');
+  assert.equal(selectedJob(jobs,'old',{follow:false}),'old');
+  assert.equal(selectedJob(jobs,'organise',{follow:true}),'new');
+  assert.equal(selectedJob(jobs,null,{follow:true}),'new');
+  jobs[2].status='cancelled';jobs.push({id:'newer',status:'running',metadata:{retry_of:'new'}});
+  assert.equal(selectedJob(jobs,'old',{follow:true}),'newer');
+  assert.equal(selectedJob(jobs,'old',{follow:false}),'old');
+  assert.equal(selectedJob(jobs,'architecture',{follow:true,automatic:false}),'architecture');
+  assert.equal(selectedJob(jobs,'old',{follow:true,automatic:false}),'newer');
+});
+
+test('native diagram selects the latest job of its own saved file and explains coordinator actions', () => {
+  const node={id:'project',file:'main.yaml',kind:'choose',type:'adHocSubProcess'};
+  const jobs=[{id:'old',metadata:{activity_id:'project',file:'main.yaml'}},
+    {id:'new',metadata:{activity_id:'project',file:'main.yaml'}},
+    {id:'unrelated',metadata:{activity_id:'project',file:'called.yaml'}}];
+  assert.equal(workflowJob(node,jobs).id,'new');
+  assert.match(describeWorkflowNode(node),/Coordinator step/);
+  assert.match(describeWorkflowNode({kind:'call',calledElement:'surgeon-team.yaml'}),/surgeon-team.yaml/);
+});
 
 test('world artifact reader preserves its job binding and returns text or integrity errors', async () => {
   const calls = [], reference = {path:'exports/candidate Ω/board.kicad_pcb',sha256:'a'.repeat(64),size:24};
@@ -474,9 +498,9 @@ test('real browser: workflow fit, zoom and pan survive live updates; long goals 
       let payload;
       if(path==='/api/runs')payload={scope:'Viewport fixture',runs:[run]};
       else if(path==='/api/runs/large'){detailPolls++;payload={run,jobs,workflow};}
-      else if(/^\/api\/runs\/large\/jobs\/[ga]$/.test(path)) {
+      else if(/^\/api\/runs\/large\/jobs\/(?:g[0-9]*|a)$/.test(path)) {
         const job=jobs.find(item=>path.endsWith('/'+item.id));
-        payload={job,kind:job.kind,worker:{kind:job.kind},transcript:{text:'Saved response'},data:job.kind==='goal'?{goal:{goal,
+        payload={job,kind:job.kind,worker:{kind:job.kind},transcript:{text:'Saved response for '+job.id},data:job.kind==='goal'?{goal:{goal,
           sessions:[{attempt:1,phase:'verify',status:sessionStatus,result:{final:sessionStatus==='running'?'Verification started':'Verification complete'}}]}}:{}};
       }else {res.writeHead(404).end(JSON.stringify({error:'missing fixture '+path}));return;}
       res.end(JSON.stringify(payload));
@@ -564,5 +588,35 @@ test('real browser: workflow fit, zoom and pan survive live updates; long goals 
   await evaluate('document.querySelector("#workflow-viewport").scrollIntoView({block:"center"});document.querySelector("#workflow-fit").click()');
   await waitFor(fitted);
   assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true,'bounded workflow remains inside the mobile page');
+  // Selecting a run follows current work. A resumed producer replaces its
+  // cancelled predecessor without removing the saved historical transcript.
+  sessionStatus='running';
+  jobs[0].status='running';
+  await evaluate('document.querySelector(".run-select").click()');
+  await waitFor('document.querySelector("#jobs [data-job=g]")?.getAttribute("aria-current")==="true"');
+  jobs[0].status='cancelled';
+  sessionStatus='cancelled';
+  jobs.push({...jobs[0],id:'g2',status:'running',metadata:{activity_id:'goal',retry_of:'g'}});
+  workflow.format='workflow/1';
+  workflow.nodes[0]={...workflow.nodes[0],kind:'choose',type:'adHocSubProcess',workerType:'repair'};
+  workflow.nodes.push({id:'teams/build',name:'teams/build',kind:'call',type:'callActivity',status:'failed',calledElement:'team.yaml'});
+  await waitFor('document.querySelector("#jobs [data-job=g2]")?.getAttribute("aria-current")==="true"');
+  await waitFor('document.querySelector("#console").textContent.includes("Saved response for g2")');
+  await waitFor('document.querySelector("#workflow [data-node="+CSS.escape("teams/build")+"]")?.textContent.includes("failed")');
+  const nativeView=await view();
+  workflow.nodes.at(-1).status='completed';
+  await waitFor('document.querySelector("#workflow [data-node="+CSS.escape("teams/build")+"]")?.textContent.includes("completed")');
+  assertView(await view(),nativeView,'native step status updates preserve the workflow viewport');
+  await evaluate('document.querySelector("#jobs [data-job=g]").click()');
+  const manualPolls=detailPolls;
+  await waitFor('document.querySelector("#jobs [data-job=g]")?.getAttribute("aria-current")==="true"');
+  while(detailPolls<=manualPolls)await new Promise(resolve=>setTimeout(resolve,40));
+  assert.equal(await evaluate('document.querySelector("#jobs [data-job=g]").getAttribute("aria-current")'),'true','explicit historical selection remains visible');
+  await evaluate('document.querySelector("#jobs [data-job=g2]").click()');
+  await waitFor('document.querySelector("#jobs [data-job=g2]")?.getAttribute("aria-current")==="true"');
+  jobs.at(-1).status='cancelled';
+  jobs.push({...jobs.at(-1),id:'g3',status:'running',metadata:{activity_id:'goal',retry_of:'g2'}});
+  await waitFor('document.querySelector("#jobs [data-job=g3]")?.getAttribute("aria-current")==="true"');
+  await waitFor('document.querySelector("#console").textContent.includes("Saved response for g3")');
   await cdp.send('Browser.close');
 });
