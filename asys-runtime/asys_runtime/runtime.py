@@ -51,16 +51,19 @@ class Runtime:
     def stop(self):
         self.stopping = True
         for child in self.children.values():
-            if child["keepalive"] is not None:
-                os.close(child["keepalive"])
-                child["keepalive"] = None
+            keepalive = child.pop("keepalive", None)
+            if keepalive is not None:
+                os.close(keepalive)
 
     def _reap(self):
         for job_id, child in list(self.children.items()):
             if child["process"].poll() is None:
                 continue
-            if child["keepalive"] is not None:
-                os.close(child["keepalive"])
+            # Remove ownership before close: a signal handler may call stop()
+            # between close(2) returning and removal of this child.
+            keepalive = child.pop("keepalive", None)
+            if keepalive is not None:
+                os.close(keepalive)
             del self.children[job_id]
 
     def _claim(self, job_id):

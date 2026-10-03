@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 from asys_runtime import Runtime
 from fixtures import PreparedQueue as Queue
@@ -71,6 +72,34 @@ class RuntimeTest(unittest.TestCase):
 
     def workspace(self, job_id):
         return self.queue.paths(job_id)["workspace"]
+
+    def test_termination_during_keepalive_cleanup_closes_the_pipe_once(self):
+        close = os.close
+        for stop_first in (False, True):
+            with self.subTest(stop_first=stop_first):
+                runtime = Runtime(self.queue.root, {"worker": self.type()})
+                reader, writer = os.pipe()
+                runtime.children["finished"] = {"process": Mock(poll=Mock(return_value=0)), "keepalive": writer}
+
+                def close_then_signal(fd):
+                    close(fd)
+                    # Simulate SIGTERM arriving immediately after close(2).
+                    runtime.stop()
+
+                try:
+                    with patch("asys_runtime.runtime.os.close", side_effect=close_then_signal):
+                        if stop_first:
+                            runtime.stop()
+                        runtime._reap()
+                    self.assertTrue(runtime.stopping)
+                    self.assertEqual(runtime.children, {})
+                    self.assertEqual(os.read(reader, 1), b"")
+                finally:
+                    close(reader)
+                    try:
+                        close(writer)
+                    except OSError:
+                        pass
 
     def test_program_arguments_json_input_output_and_workspace(self):
         args = ["--model", "a/b", "words with spaces", "$(touch SHOULD_NOT_EXIST)", "--flag=value"]
