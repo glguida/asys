@@ -56,7 +56,9 @@ def run_job(root, job_id, lease, parent):
             "ASYS_JOB_ID": job_id, "ASYS_JOB_TYPE": request["type"], "ASYS_JOB_DIR": str(directory),
             "ASYS_REQUEST": str(queue.directory(job_id) / "request.json"),
             "ASYS_INPUT": str(directory / "input.json"), "ASYS_RESULT": str(directory / "result.json"),
-            "ASYS_WORKSPACE": str(workspace)}
+            "ASYS_WORKSPACE": str(workspace),
+            # Agent conversations are run state, kept beside the jobs, never in a workspace.
+            "ASYS_SESSIONS_DIR": str(Path(queue.root) / "sessions")}
         if stopping or parent_gone():
             state.update(status="interrupted", error="Runtime stopped before the program started")
             return

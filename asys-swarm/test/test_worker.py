@@ -1,5 +1,6 @@
 """Named dispatch uses separately deployed components through private sessions."""
 from copy import deepcopy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -45,7 +46,8 @@ class NamedWorkerTests(unittest.TestCase):
             directory.mkdir()
         self.environment = {**os.environ, 'ASYS_JOB_ID': 'job-one', 'ASYS_JOB_DIR': str(self.job),
             'ASYS_ENVIRONMENT_DIR': str(self.env), 'ASYS_WORKERS_DIR': str(self.env),
-            'ASYS_WORKSPACE': str(self.workspace), 'ASYS_INPUT': str(self.job / 'input.json'),
+            'ASYS_WORKSPACE': str(self.workspace), 'ASYS_SESSIONS_DIR': str(self.base / 'sessions'),
+            'ASYS_INPUT': str(self.job / 'input.json'),
             'ASYS_RESULT': str(self.job / 'result.json'), 'ASYS_RUNTIME_ROOT': str(self.runtime),
             'PYTHONPATH': os.pathsep.join(str(ROOT / name) for name in ('python', 'asys-runtime', 'asys-workers'))}
         self.children = []
@@ -92,8 +94,10 @@ class NamedWorkerTests(unittest.TestCase):
     def test_agent_session_is_explicit_and_scoped_to_role_and_workspace(self):
         payload = {'request': 'Continue', 'parameters': {'session': 'team-one'}}
         _, env = self.prepare('agent', {'agent': 'surgeon'}, payload)
-        expected = self.workspace / '.asys/sessions/surgeon/team-one/session.jsonl'
+        scope = hashlib.sha256(str(self.workspace.resolve()).encode()).hexdigest()[:32]
+        expected = self.base / 'sessions' / scope / 'surgeon/team-one/session.jsonl'
         self.assertEqual(env['ASYS_SESSION_FILE'], str(expected))
+        self.assertFalse(str(expected).startswith(str(self.workspace)), 'conversations are run state, not workspace files')
         self.assertEqual(read_json(self.job / 'worker.json')['session'], 'team-one')
         self.assertFalse(expected.exists(), 'preparation must not open a conversation')
         other_job = self.base / 'other-job'

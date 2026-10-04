@@ -40,8 +40,8 @@ agents and session names have separate histories. Names use the ordinary asys
 name syntax (1–128 letters, digits, dots, underscores or hyphens, starting with
 a letter or digit). Scope uses the selected agent asset name, session name and
 workspace; worker aliases selecting the same agent and session share its history.
-Sessions live in `.asys/sessions/AGENT/NAME/session.jsonl` in the
-workspace, retain tool observations and compacted context, and reject concurrent
+Sessions are run state, kept in the run's `runtime/environments/ENV/sessions/`, scoped by
+workspace, agent and name; nothing is written into the workspace. They retain tool observations and compacted context, and reject concurrent
 writers. An overlapping job fails with an active-session error; serialize work
 for each member. Omitting the parameter keeps the job fresh. Keep independent
 reviewers fresh when retained author context would compromise their assignment. For example:
@@ -58,7 +58,7 @@ Session continuity retains private working context; it does not deliver peer
 messages. Workflow `start_action` and `wait_action` carry requests and replies.
 Shared, versioned records carry team knowledge and handoffs between conversations.
 Per-job `agent.json` snapshots remain inspectable. Resume and upgrade reuse the
-workspace session files; preserve `.asys/sessions/` when moving the workspace.
+run's session files; a new run starts new conversations from the shared records.
 The goal implementer and Senate participants use the same Pi session mechanism
 with controller-owned session files. Their continuation policies are unchanged.
 

@@ -87,8 +87,14 @@ def prepare(definition, payload, environment, *, model=None, definition_path=Non
     if kind == 'agent':
         adapted = {'prompt': payload['request']}
         if 'session' in parameters:
+            # A conversation belongs to one checkout of one run: keep it in the run's
+            # state, scoped by workspace, so it can never be committed with the project.
             workspace = Path(environment['ASYS_WORKSPACE']).resolve()
-            env['ASYS_SESSION_FILE'] = str(workspace / '.asys' / 'sessions' / config['agent'] / parameters['session'] / 'session.jsonl')
+            if not environment.get('ASYS_SESSIONS_DIR'):
+                raise ValueError('agent sessions require ASYS_SESSIONS_DIR from the runtime')
+            sessions = Path(environment['ASYS_SESSIONS_DIR'])
+            scope = hashlib.sha256(str(workspace).encode()).hexdigest()[:32]
+            env['ASYS_SESSION_FILE'] = str(sessions / scope / config['agent'] / parameters['session'] / 'session.jsonl')
             metadata['session'] = parameters['session']
         if 'maxSteps' in config:
             adapted['maxSteps'] = config['maxSteps']

@@ -259,9 +259,9 @@ editing authoring files affects new runs. Upgrade can rebuild environment progra
 against the installed images. Check the original installation prefix and release
 record before assuming a source build is available to a runner.
 
-Opted-in agent conversations live under the workspace's `.asys/sessions/` and
-survive new jobs, repairs and workflow recovery. Keep those files when moving the
-workspace. Inspect each job's saved `agent.json` to see its observed history.
+Opted-in agent conversations live in the run's `runtime/environments/ENV/sessions/`, scoped by
+workspace, and survive new jobs, repairs and workflow recovery of that run. They
+are never written into the workspace. Inspect each job's saved `agent.json` to see its observed history.
 An active-session error means another job holds the same agent/key conversation;
 serialize those turns. Session continuity does not deliver peer messages.
 Installation updates bundled skills; exported copies retain local edits and need

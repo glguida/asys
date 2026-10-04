@@ -98,7 +98,8 @@ Agent jobs start fresh by default. Opt into continuity with
 `input.parameters.session`, a stable asys name selected per member or team.
 The same workspace, agent asset name and session key reopen the same Pi session;
 different agent assets or keys retain separate private histories. Files live in
-`.asys/sessions/AGENT/NAME/session.jsonl`. Concurrent writers are rejected.
+the run's `runtime/environments/ENV/sessions/WORKSPACE-HASH/AGENT/NAME/session.jsonl`, never in the
+workspace. Concurrent writers are rejected.
 A session retains working context and tool observations; it does not deliver
 messages. Goal implementers and Senate participants use the same underlying Pi
 session mechanism with controller-owned files. See
