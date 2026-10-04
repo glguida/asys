@@ -157,7 +157,7 @@ export class GitWorkspaces {
       }
       const actual = (await this.git(plan.hostPath, ['symbolic-ref', '--short', 'HEAD'], { signal })).stdout.trim();
       if (actual !== plan.branch) throw new GitFailure(`Worktree ${plan.name} is on ${actual}, expected ${plan.branch}`);
-      if (plan.submodules && !registry[plan.name]) await this.modules(plan.source, plan.hostPath, signal);
+      if (plan.submodules && !registry[plan.name]) await this.modules(await this.moduleSources(plan.source, plan.hostPath), plan.hostPath, signal);
       const { existing: _existing, ...saved } = plan;
       registry[plan.name] = saved;
       await writeJSON(this.registryPath, registry);
@@ -166,28 +166,53 @@ export class GitWorkspaces {
     });
   }
 
+  // Local checkouts that may hold module objects: the preferred source first,
+  // then the supplied workspace and the run's other checkouts.
+  async moduleSources(preferred, target) {
+    const trees = Object.values(await this.registry()).map(tree => tree.hostPath);
+    return [...new Set([preferred, this.hostWorkspace, ...trees])].filter(path => path && path !== target);
+  }
+
+  async initialized(path, signal) {
+    if (!(await exists(path))) return false;
+    const top = await this.git(path, ['rev-parse', '--show-toplevel'], { allowFailure: true, signal });
+    return !top.code && await realpath(top.stdout.trim()) === await realpath(path);
+  }
+
   // Populate fresh module metadata per checkout from the existing local source
-  // caches. Native activities do not fetch the network; source acquisition is
+  // caches, recursively. Each module's pinned commit comes from the first local
+  // checkout that has it, so one checkout's deinitialized modules do not block
+  // others. Native activities do not fetch the network; source acquisition is
   // an environment program/worker with its existing egress policy.
-  async modules(source, target, signal) {
+  async modules(sources, target, signal) {
     const entries = (await this.git(target, ['ls-files', '--stage', '-z'], { signal })).stdout.split('\0');
     for (const entry of entries) {
       const match = /^160000 ([0-9a-f]+) 0\t([\s\S]+)$/u.exec(entry);
       if (!match) continue;
       const [, commit, path] = match;
-      const original = resolve(source, path), destination = resolve(target, path);
-      if (!original.startsWith(`${source}/`) || !destination.startsWith(`${target}/`)) throw new GitFailure('Invalid submodule path');
-      if (!(await exists(original))) throw new GitFailure(`Submodule ${path} must be initialized in ${source} before creating this worktree`);
-      const ready = await this.git(original, ['rev-parse', '--show-toplevel'], { allowFailure: true, signal });
-      if (ready.code || await realpath(ready.stdout.trim()) !== await realpath(original)) {
-        throw new GitFailure(`Submodule ${path} must be initialized in ${source} before creating this worktree`);
+      const destination = resolve(target, path);
+      if (!destination.startsWith(`${target}/`)) throw new GitFailure('Invalid submodule path');
+      const candidates = [];
+      for (const source of sources) {
+        const original = resolve(source, path);
+        if (!original.startsWith(`${source}/`)) throw new GitFailure('Invalid submodule path');
+        if (await this.initialized(original, signal)) candidates.push(original);
       }
-      if ((await this.git(original, ['diff', '--name-only', 'HEAD'], { signal })).stdout.trim()) {
+      let original;
+      for (const candidate of candidates) {
+        if (!(await this.git(candidate, ['cat-file', '-e', `${commit}^{commit}`], { allowFailure: true, signal })).code) { original = candidate; break; }
+      }
+      if (!original) throw new GitFailure(`Submodule ${path} revision ${commit} is not available in any local checkout; initialize it in the workspace first`);
+      // A module edited in the preferred source must be published as a revision first.
+      if (original === resolve(sources[0], path) && (await this.git(original, ['diff', '--name-only', 'HEAD'], { signal })).stdout.trim()) {
         throw new GitFailure(`Submodule ${path} has uncommitted tracked changes; publish its revision first`);
       }
       const names = (await this.git(target, ['config', '--file', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$'], { signal })).stdout.split('\n');
       const entryName = names.map(line => /^submodule\.(.+)\.path (.+)$/u.exec(line)).find(value => value?.[2] === path)?.[1];
       if (!entryName) throw new GitFailure(`Submodule ${path} has no .gitmodules declaration`);
+      // Register the module with its declared URL, so the checkout reports it
+      // as initialized; the local source below only supplies its objects.
+      await this.git(target, ['submodule', 'init', '--', path], { signal });
       // An existing module keeps its original remote URL. Fetch the exact pin
       // from this merge's local source before checkout, including module
       // commits created by a team that do not exist in the original remote.
@@ -200,7 +225,8 @@ export class GitWorkspaces {
       await this.git(target, ['-c', 'protocol.file.allow=always', '-c', `submodule.${entryName}.url=${original}`,
         'submodule', 'update', '--init', '--checkout', '--', path], { signal });
       if (await this.head(destination, signal) !== commit) throw new GitFailure(`Submodule ${path} is not at its recorded revision`);
-      await this.modules(original, destination, signal);
+      const nested = [original, ...candidates.filter(candidate => candidate !== original)];
+      await this.modules(nested, destination, signal);
     }
   }
 
@@ -241,7 +267,7 @@ export class GitWorkspaces {
       const parents = (await this.git(target, ['show', '-s', '--format=%P%n%B', 'HEAD'], { signal })).stdout;
       // Recover the window between Git committing and the workflow checkpoint.
       if (head === source || (parents.startsWith(`${before} ${source}\n`) && parents.includes(`ASYS-Operation: ${operation}\n`))) {
-        await this.modules(plan.moduleSource, target, signal);
+        await this.modules(await this.moduleSources(plan.moduleSource, target), target, signal);
         return { path: plan.path, before, source, commit: head, status: 'merged' };
       }
       if (head !== before) throw new GitFailure('Merge target changed since this activity was checkpointed', { path: plan.path, before, actual: head }, 'TARGET_CHANGED');
@@ -261,7 +287,7 @@ export class GitWorkspaces {
           path: plan.path, before, source, conflicts, status: conflicts.length ? 'conflict' : 'failed',
         }, conflicts.length ? 'MERGE_CONFLICT' : 'MERGE_FAILED');
       }
-      await this.modules(plan.moduleSource, target, signal);
+      await this.modules(await this.moduleSources(plan.moduleSource, target), target, signal);
       return { path: plan.path, before, source, commit: await this.head(target, signal), status: 'merged' };
     });
   }

@@ -154,6 +154,32 @@ test('fresh recursive submodule checkouts use independent module indexes without
   assert.equal(await readFile(join(a.path, 'nux/dependency.c'), 'utf8'), 'unfinished dependency work\n');
 });
 
+test('nested submodules are registered in fresh checkouts and merges use any local checkout holding the pin', async t => {
+  const f = await fixture(t), leaf = join(f.root, 'leaf'), dependency = join(f.root, 'dependency');
+  await mkdir(leaf); await mkdir(dependency);
+  await git(leaf, 'init', '-q'); await commit(leaf, 'leaf.c', 'leaf\n');
+  await git(dependency, 'init', '-q'); await commit(dependency, 'dependency.c', 'dependency\n');
+  await git(dependency, 'submodule', 'add', '--', leaf, 'contrib/tool');
+  await git(dependency, 'commit', '-am', 'Nested module');
+  await git(f.workspace, 'submodule', 'add', '--', dependency, 'nux');
+  await git(f.workspace, 'submodule', 'update', '--init', '--recursive');
+  await git(f.workspace, 'commit', '-am', 'NUX module');
+  const owner = await f.tree('architect');
+  const status = await git(owner.path, 'submodule', 'status', '--recursive');
+  assert.equal(status.split('\n').length, 2);
+  assert.doesNotMatch(status, /^-/m, 'fresh checkout reports uninitialized modules');
+  assert.equal(await git(owner.path, 'status', '--porcelain'), '');
+  // An owner deinitializes the nested modules, then publishes an unrelated change.
+  await git(join(owner.path, 'nux'), 'submodule', 'deinit', '-f', '--all');
+  const sha = await commit(owner.path, 'spec.md', 'contract\n');
+  const candidate = await f.tree('candidate');
+  await f.merge(candidate, sha);
+  assert.equal(await readFile(join(candidate.path, 'spec.md'), 'utf8'), 'contract\n');
+  assert.equal(await readFile(join(candidate.path, 'nux/contrib/tool/leaf.c'), 'utf8'), 'leaf\n');
+  assert.doesNotMatch(await git(candidate.path, 'submodule', 'status', '--recursive'), /^-/m);
+  assert.equal(await git(candidate.path, 'status', '--porcelain'), '');
+});
+
 test('queue paths and Git paths may use different aliases to the same mounted directories', async t => {
   const f = await fixture(t), alias = join(f.root, 'queue');
   await mkdir(alias);
