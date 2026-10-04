@@ -89,10 +89,29 @@ class LifecycleTest(unittest.TestCase):
         with patch.object(self.host, "document", return_value=document), patch.object(self.host, "command", side_effect=command):
             self.assertFalse(self.host.cleanup_components())
         self.assertEqual(self.host.owned, ["workers"])
-        document["operation"] = {"type": "resync"}
-        with patch.object(self.host, "document", return_value=document), patch.object(self.host, "command") as execute:
+        # Someone else's pending operation is never touched.
+        foreign = {"components": [{"name": "unrelated"}], "operation": "apply"}
+        with patch.object(self.host, "document", return_value=foreign), patch.object(self.host, "command") as execute:
             self.assertFalse(self.host.cleanup_components())
             execute.assert_not_called()
+        self.assertEqual(self.host.owned, ["workers"])
+
+    def test_cleanup_completes_this_launchers_interrupted_operation_then_removes_components(self):
+        self.host.owned = ["workers", "workflow"]
+        pending = {"components": [{"name": name} for name in self.host.owned], "operation": "apply", "phase": "commit"}
+        settled = {"components": [{"name": name} for name in self.host.owned]}
+        views = iter([pending, settled])
+        commands = []
+        def command(args, **options):
+            self.assertTrue(options["cleanup"])
+            commands.append(args)
+            return ""
+        with patch.object(self.host, "document", side_effect=lambda *a, **k: next(views)), patch.object(self.host, "command", side_effect=command):
+            self.assertTrue(self.host.cleanup_components())
+        self.assertEqual(commands[0], self.host.dcomp + ["resume", "test"])
+        self.assertEqual(commands[-2:], [self.host.dcomp + ["rm-component", "test", "workflow"],
+                                         self.host.dcomp + ["rm-component", "test", "workers"]])
+        self.assertEqual(self.host.owned, [])
 
     def test_machine_api_and_component_health_are_checked(self):
         with patch.object(self.host, "command", return_value=json.dumps({"api_version": 1})):

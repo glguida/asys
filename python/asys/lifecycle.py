@@ -56,12 +56,13 @@ class ComponentHost:
             log.flush()
             child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=log, text=True, start_new_session=True)
-            deadline = time.monotonic() + timeout
+            # timeout=None waits for the command to finish; it remains cancellable.
+            deadline = None if timeout is None else time.monotonic() + timeout
             try:
                 while True:
                     if cancellable and self.interrupted.is_set():
                         raise Interrupted()
-                    remaining = deadline - time.monotonic()
+                    remaining = 0.2 if deadline is None else deadline - time.monotonic()
                     if remaining <= 0:
                         raise CommandTimeout(f"Command timed out: {shlex.join(command)}")
                     try:
@@ -116,7 +117,17 @@ class ComponentHost:
         try:
             document = self.document("view", "--json", self.args.system, cleanup=True)
             if document.get("operation"):
-                raise LaunchError(f"dcomp has a pending operation; inspect {self.args.system} before cleanup")
+                present = {item["name"] for item in document.get("components", [])} & set(self.owned)
+                if not present:
+                    raise LaunchError(f"dcomp has a pending operation; inspect {self.args.system} before cleanup")
+                # This launcher's own edit was interrupted (for example dcomp received a
+                # signal mid-transaction). Leaving the operation recorded would block every
+                # later launch on the shared system, so let dcomp finish it, then clean up.
+                self.say(f"Completing the interrupted dcomp operation on {self.args.system} before cleanup")
+                self.command(self.dcomp + ["resume", self.args.system], cleanup=True, timeout=600)
+                document = self.document("view", "--json", self.args.system, cleanup=True)
+                if document.get("operation"):
+                    raise LaunchError(f"dcomp still has a pending operation after resume; inspect {self.args.system} before cleanup")
             components = {item["name"] for item in document["components"]} & set(self.owned)
             if components:
                 try:
