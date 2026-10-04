@@ -28,7 +28,7 @@ def build_image(host, source, iidfile, *, contexts=None):
     if contexts is None:
         contexts = _contexts(host)
     host.command(['docker', 'build', *contexts, '--iidfile', str(iidfile), str(source)],
-                 timeout=900, cancellable=True)
+                 timeout=None, cancellable=True)  # toolchain builds can take hours
     return Path(iidfile).read_text().strip()
 
 
