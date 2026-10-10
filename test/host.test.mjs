@@ -24,6 +24,10 @@ test('named workers share the ordinary queue, workspace, and host status', async
   await exec('python3', [fileURLToPath(new URL('./run.py', import.meta.url))]);
 });
 
+test('additional mounts preserve access modes and saved execution configuration', async () => {
+  await exec('python3', [fileURLToPath(new URL('./mounts.py', import.meta.url))]);
+});
+
 test('host launchers provision isolated world components before workers and preserve saved views', async () => {
   await exec('python3', [fileURLToPath(new URL('./world_host.py', import.meta.url))]);
 });

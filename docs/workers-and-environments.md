@@ -55,6 +55,26 @@ selects another package for execution, checking and resolution. Called workflows
 use the same selected definitions package. Keep reusable role prompts short;
 put sequencing, assignments and acceptance conditions in the workflow.
 
+## Additional host mounts
+
+Both named workers and workflows accept repeatable host bind mounts:
+
+```sh
+asys-run ./env/development ./project/workflow.yaml --workspace ./workspace \
+  --mount ./references,/references,ro --mount ./cache,/cache,rw
+```
+
+The syntax is `SOURCE,TARGET,ro|rw`. Sources must already exist and resolve
+relative to the launching shell's current directory. Targets are absolute
+container paths. The mounts are available to the run's workers and workflow
+engine; `rw` remains subject to the invoking host user's filesystem permissions.
+Targets cannot overlap one another, ASYS's internal mounts, or dcomp's interface
+paths. Commas in paths are unsupported by dcomp's bind argument syntax.
+
+Resolved sources, targets and modes are saved in `run.json`. Resume and upgrade
+restore those mounts; they do not accept new `--mount` arguments. Mount contents
+remain live host files, and the sources must still exist when containers restart.
+
 ## Workflow extension requirements
 
 Environment extensions provide shared tools. A YAML workflow can additionally

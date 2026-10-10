@@ -37,6 +37,18 @@ be selected with `--definitions`. The workspace is the existing project the
 workers operate on. Run state snapshots definitions, prompts, worlds and workflow
 extension sources; resume does not reread their authoring files.
 
+## Additional host files
+
+Use repeatable `--mount SOURCE,TARGET,ro|rw` options on `asys-run` to expose extra
+host files or directories to the run's workers and workflow engine. For example,
+`--mount ./references,/references,ro --mount ./cache,/cache,rw`. Host sources must
+exist and resolve relative to the launching shell; targets are absolute container
+paths. Select the mode explicitly. Targets cannot overlap other mounts or the
+ASYS/dcomp internal paths, and paths cannot contain commas. ASYS saves resolved
+mounts with the run and restores them on resume and upgrade. The mounted files
+remain live host files rather than snapshots; recovery requires the sources to
+remain available. Resume and upgrade do not accept replacement mounts.
+
 ## Package dependencies
 
 ```dockerfile

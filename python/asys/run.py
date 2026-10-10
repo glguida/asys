@@ -16,6 +16,7 @@ from asys_runtime.queue import Queue, TERMINAL
 
 from .config import system_model, system_models
 from .execution import execution_options, prepare_run
+from .mounts import parse_mounts
 from .lifecycle import LaunchError
 from .runs import LogReader
 from .single_job import SingleJob, run as run_job
@@ -47,7 +48,7 @@ def arguments(argv):
     parser.add_argument('--human', action='store_true', help='answer workflow human requests in this terminal')
     parser.add_argument('--root', type=Path, default=state_root(), metavar='DIRECTORY', help=ROOT_HELP)
     execution_options(parser)
-    parser.set_defaults(workspace=None, system=None, link=None)
+    parser.set_defaults(workspace=None, system=None, link=None, mount=None)
     args = parser.parse_intermixed_args(argv)
     args.workflow = None
     args.command = 'upgrade' if args.upgrade else 'resume' if args.resume else 'run'
@@ -55,13 +56,17 @@ def arguments(argv):
         option = '--upgrade' if args.upgrade else '--resume'
         if any(value is not None for value in (args.environment,args.worker,args.request,args.input,args.model,args.parameters,args.name,args.definitions)) or args.process:
             parser.error(f'{option} uses the saved run; do not supply a new environment, worker, request or configuration')
-        if any(getattr(args, name) is not None for name in ('workspace','system','link','dcomp_state_root','runtime_root')):
+        if any(getattr(args, name) is not None for name in ('workspace','system','link','mount','dcomp_state_root','runtime_root')):
             parser.error(f'{option} restores the saved workspace, system and connections; only --root and --human can be supplied')
         args.run = args.upgrade or args.resume
         return args
     args.workspace = args.workspace or Path.cwd()
     args.system = args.system or 'asys'
     args.link = args.link or []
+    try:
+        args.mount = parse_mounts(args.mount or [])
+    except ValueError as error:
+        parser.error(str(error))
     if args.environment is None or args.worker is None:
         parser.error('ENVIRONMENT and WORKER or WORKFLOW (.yaml or .bpmn) are required')
     if args.input is not None and args.request is not None:
@@ -174,6 +179,7 @@ class Run(SingleJob):
             'workspace': str(workspace), 'created_at': timestamp(), 'status': 'starting',
             'system': self.args.system, 'components': self.names, 'dcomp': self.dcomp,
             'job_id': self.job_id, 'job_directory': f'jobs/{self.job_id}', 'model': self.args.model}
+        self.record['mounts'] = self.args.mount
         self.snapshot()
         self.say(f'Run {self.id}\nState: {self.directory}\nWorkspace: {workspace}')
         from .packages import snapshot_definitions

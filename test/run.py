@@ -136,6 +136,17 @@ class RunTests(unittest.TestCase):
         self.assertEqual(worker_kinds(self.environment, config, selected_name='writer'), {'writer': 'program'})
         self.assertEqual(worker_kinds(self.environment, config, definition, 'quality-check'), {'quality-check': 'goal'})
 
+    def test_named_worker_saves_and_passes_extra_mounts(self):
+        launcher = self.launcher('writer', '--mount', f'{self.workspace / "source.txt"},/reference.txt,ro',
+                                 '--mount', f'{self.root},/cache,rw')
+        self.execute(launcher)
+        self.assertEqual(launcher.record['mounts'], [
+            {'source': str(self.workspace / 'source.txt'), 'target': '/reference.txt', 'mode': 'ro'},
+            {'source': str(self.root), 'target': '/cache', 'mode': 'rw'}])
+        self.assertEqual(json.loads((launcher.directory / 'run.json').read_text())['mounts'], launcher.record['mounts'])
+        for mount in launcher.record['mounts']:
+            self.assertIn(f'{mount["source"]},{mount["target"]},{mount["mode"]}', launcher.launch_arguments)
+
     def test_host_rejects_a_separate_worker_directory(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
             self.launcher('writer', '--external', str(self.root / 'other'))

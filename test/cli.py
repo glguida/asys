@@ -72,6 +72,7 @@ class ArgumentTests(unittest.TestCase):
         from asys.run import arguments as run_arguments
         for option in ['--resume', '--upgrade']:
             for extra in (['--workspace', '/new'], ['--system', 'new'], ['--model', 'account/model'],
+                          ['--mount', '/host,/extra,ro'],
                           ['--dcomp-state-root', '/new'], ['--runtime-root', '/new'], ['-L', 'inference=@new'],
                           ['env', 'worker', 'request'], ['--parameters', 'limits.json'], ['--input', 'new.md']):
                 with self.subTest(option=option, extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:

@@ -16,6 +16,7 @@ from .human_service import ensure_human
 from .images import cached_environment
 from .config import system_models
 from .options import dcomp_options
+from .mounts import resolve_mounts
 
 PROVIDER = 'cyclo.provider.v1.Provider'
 HUMAN = 'asys.human.v1.Human'
@@ -65,6 +66,8 @@ def worker_kinds(environment, config, selected=None, selected_name=None):
 def execution_options(parser):
     parser.add_argument('--workspace', type=Path, default=Path.cwd(), metavar='DIRECTORY',
                         help='actual project directory to work in (default: current directory)')
+    parser.add_argument('--mount', action='append', default=[], metavar='SOURCE,TARGET,ro|rw',
+                        help='additional host bind mount (repeatable; source relative to current directory)')
     parser.add_argument('-L', '--link', action='append', default=[], metavar='INPUT=TARGET',
                         help='wire an environment input to COMPONENT.OUTPUT or @GLOBAL; - leaves it unconnected')
     dcomp_options(parser)
@@ -207,6 +210,13 @@ class EnvironmentHost(ComponentHost):
                        for prefix in ('/var/lib/asys', '/var/lib/asys-bpmn', '/opt/asys', '/etc/asys')):
                     raise LaunchError(f'Git path conflicts with an internal container path: {path}')
                 options += ['--bind', f'{path},{path},rw']
+        occupied = [options[index + 1].split(',')[1] for index, option in enumerate(options) if option == '--bind']
+        try:
+            mounts = resolve_mounts(self.record.get('mounts', []), occupied=occupied)
+        except ValueError as error:
+            raise LaunchError(str(error)) from error
+        for mount in mounts:
+            options += ['--bind', f'{mount["source"]},{mount["target"]},{mount["mode"]}']
         return options
 
     def prepare_git_workspaces(self):

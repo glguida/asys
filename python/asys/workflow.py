@@ -145,6 +145,7 @@ class Launcher(EnvironmentHost):
         self.record = {"id": self.id, "manager": "run", "kind": "workflow", "name": display_name, "created_at": timestamp(), "workflow": str(workflow), "environment_directory": str(environment),
                        "workspace": str(workspace), "system": args.system, "components": self.names,
                        "dcomp": self.dcomp, "status": "starting", "channel": str(self.channel)}
+        self.record['mounts'] = args.mount
         self.record['definitions_directory'] = str(definitions)
         if self.workflow_document is not None:
             self.record["workflow_root"] = self.workflow_document["root"]
