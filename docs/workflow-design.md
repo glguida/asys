@@ -263,6 +263,13 @@ today. Actions are steps of this scope; each runs at most once at a time, and
 reads the coordinator's request as `message`. A request whose input the action
 cannot use is returned to the coordinator as failed, without starting work.
 
+Input hints and type checks follow group and repeat entry steps, including a
+nested coordinator's input. For example, an action reading `message.request`
+expects `input: {request: "..."}`, not a string containing that JSON. Invalid
+field access returns an error to the selecting agent, which can correct its
+call. Optional context keys retain FEEL's null semantics. Later steps and loop
+items are evaluated during execution, when their results and locals exist.
+
 Inside `until`, each action's ID is the list of its completed results. Without
 `until`, the step finishes when the coordinator does; with it, it finishes once
 `until` holds, cancelling the coordinator and, unless `sequential`, any running

@@ -106,6 +106,18 @@ function* steps(map) {
   }
 }
 
+// Bindings evaluated when an action starts, including transparent wrappers.
+// Do not walk later steps or a nested coordinator's actions: their inputs may
+// depend on future results, or on a different coordinator's message.
+function* actionEntry(step) {
+  yield step;
+  if ('for_each' in step) return; // Item locals do not exist until the loop runs.
+  if (step.group) yield* actionEntry(step.group.steps[step.group.start]);
+  if (step.repeat) yield* actionEntry(step.repeat.step);
+}
+
+const actionBindings = step => [step.input, step.args, step.choose?.input];
+
 class StepFailure extends Error {
   constructor(message, { code = 'STEP_FAILED', result = null, timedOut = false } = {}) {
     super(message);
@@ -494,7 +506,7 @@ export class FlowExecution {
     state.workspace ??= await this.workspace(frame, step, this.context(frame));
     state.actions ??= {};
     const entries = spec.actions.map(action => ({ id: action, name: action, description: map[action]?.description ?? '',
-      inputPaths: [...new Set(['input', 'args'].flatMap(key => expressionsIn(map[action]?.[key]).flatMap(messagePaths)))].sort() }));
+      inputPaths: [...new Set([...actionEntry(map[action])].flatMap(actionBindings).flatMap(expressionsIn).flatMap(messagePaths))].sort() }));
     const running = new Map();
     const busy = () => Object.values(state.actions).filter(action => action.status === 'running');
     const available = id => !state.finishing && !busy().some(action => action.request.action === id) && !(spec.sequential && busy().length);
@@ -595,7 +607,18 @@ export class FlowExecution {
         // coordinator can correct its call.
         const action = map[request.action];
         const locals = { message: copy(request.input) };
-        this.value(copy(action.input ?? {}), { ...this.context(frame), ...locals });
+        try {
+          for (const entry of actionEntry(action)) {
+            if ('for_each' in entry) break;
+            for (const binding of actionBindings(entry)) {
+              this.value(binding, { ...this.context(frame), ...locals }, { checkTypes: true });
+            }
+          }
+        } catch (error) {
+          const hint = typeof request.input === 'string'
+            ? ' Pass structured input as an object, not a JSON-encoded string.' : '';
+          throw new Error(`${request.action}: invalid action input: ${error.message}.${hint}`);
+        }
         const child = this.frame(frame, frame.scope, request.action, {}, { shares: this.owner(frame).id, locals,
           workspace: frame.step.workspace ?? frame.workspace ?? this.record.workspace });
         frame.step.children ??= {};
@@ -764,21 +787,21 @@ export class FlowExecution {
     if (owner.id === this.state.root) this.record.variables = clone(owner.variables);
   }
 
-  value(value, context, { bare = false } = {}) {
+  value(value, context, { bare = false, checkTypes = false } = {}) {
     if (typeof value === 'string') {
       const trimmed = value.trim(), found = spans(trimmed);
       // Exactly one expression keeps its value's type; text interpolates.
-      if (found.length === 1 && found[0].start === 0 && found[0].end === trimmed.length) return feel(found[0].expression, context);
-      if (bare && !found.length) return feel(value, context);
+      if (found.length === 1 && found[0].start === 0 && found[0].end === trimmed.length) return feel(found[0].expression, context, { checkTypes });
+      if (bare && !found.length) return feel(value, context, { checkTypes });
       let result = '', last = 0;
       for (const { start, end, expression } of spans(value)) {
-        result += value.slice(last, start) + text(feel(expression, context));
+        result += value.slice(last, start) + text(feel(expression, context, { checkTypes }));
         last = end;
       }
       return result + value.slice(last);
     }
-    if (Array.isArray(value)) return value.map(item => this.value(item, context));
-    if (object(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, this.value(item, context)]));
+    if (Array.isArray(value)) return value.map(item => this.value(item, context, { checkTypes }));
+    if (object(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, this.value(item, context, { checkTypes })]));
     return value;
   }
 

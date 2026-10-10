@@ -25,8 +25,11 @@ export function contextOf(environment, content = {}) {
 
 export function feel(source, context, { checkTypes = false } = {}) {
   const result = evaluate(source.trim().replace(/^=/u, '').trim(), context);
+  // Missing context keys and null propagation are valid FEEL. Accessing a
+  // field of a non-null scalar is a different mistake (e.g. encoded JSON).
   const failure = result.warnings.find(w => ['NO_FUNCTION_FOUND', 'FUNCTION_INVOCATION_FAILURE'].includes(w.type)
-    || (checkTypes && w.type === 'INVALID_TYPE'));
+    || (checkTypes && (w.type === 'INVALID_TYPE'
+      || (w.type === 'NO_PROPERTY_FOUND' && w.details.values.target != null))));
   if (failure) {
     const missing = result.warnings.find(w => w.type === 'NO_CONTEXT_ENTRY_FOUND');
     throw new Error([missing?.message, failure.message].filter(Boolean).join('; '));

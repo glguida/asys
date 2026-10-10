@@ -19,3 +19,16 @@ test('action validation catches invalid types while FEEL null and guarded option
   assert.equal(feel('= 2 + 3', {}, { checkTypes: true }), 5);
   assert.equal(feel('= "text" + " value"', {}, { checkTypes: true }), 'text value');
 });
+
+test('action validation rejects field access on encoded JSON without coercing strings or rejecting optional fields', () => {
+  const encoded = JSON.stringify({ request: 'One bounded feature' });
+  assert.throws(() => feel('message.request', { message: encoded }, { checkTypes: true }), /Property 'request'/);
+  assert.equal(feel('message.request', { message: { request: 'One bounded feature' } }, { checkTypes: true }), 'One bounded feature');
+  assert.equal(feel('message', { message: encoded }, { checkTypes: true }), encoded);
+  assert.deepEqual(feel('message.request', { message: [{ request: 'A' }] }, { checkTypes: true }), ['A']);
+  assert.equal(feel('if message.optional = null then "Default" else message.optional.name',
+    { message: {} }, { checkTypes: true }), 'Default');
+  assert.equal(feel('message.optional.name', { message: { optional: null } }, { checkTypes: true }), null);
+  assert.equal(feel('if message = "A" then message else message.request',
+    { message: 'A' }, { checkTypes: true }), 'A');
+});

@@ -50,7 +50,11 @@ export function actionTools(actions) {
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       async execute() { return text(await actions.list()); } },
     { name: 'start_action', label: 'Start work', description: 'Select and start an enabled action. The input argument becomes the action\'s message unchanged: a path such as message.part means input must contain a part field. Use the input paths below when constructing the argument. An invalid call returns an error so you can correct it and try again. Returns its request ID; use wait_action for its result. Completion may enable other actions, which must be selected explicitly.' + (inputs ? `\n${inputs}` : ''),
-      parameters: { type: 'object', properties: { action: { type: 'string', enum: actions.entries.map(entry => entry.id) }, input: {} }, required: ['action'], additionalProperties: false },
+      // Explicit JSON types keep structured messages structured at the model
+      // boundary; an empty schema can make providers emit objects as strings.
+      // Scalar and array messages remain valid and are forwarded unchanged.
+      parameters: { type: 'object', properties: { action: { type: 'string', enum: actions.entries.map(entry => entry.id) },
+        input: { type: ['object', 'array', 'string', 'number', 'boolean', 'null'] } }, required: ['action'], additionalProperties: false },
       async execute(callId, args, signal) { return text(await actions.start(callId, args.action, args.input, { signal })); } },
     { name: 'wait_action', label: 'Wait for work', description: 'Wait for a previously started action to complete and return its result.',
       parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },

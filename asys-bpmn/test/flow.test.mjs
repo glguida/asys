@@ -14,6 +14,7 @@ import { AsyncStore as Store } from '../src/async-store.mjs';
 import { WorkflowRuntime } from '../src/runtime.mjs';
 import { FLOW_ENGINE } from '../src/flow.mjs';
 import { GitWorkspaces } from '../src/git-workspaces.mjs';
+import { Actions, actionTools } from '../../asys-workers/src/actions.mjs';
 import { until } from './helpers.mjs';
 
 const executor = fileURLToPath(new URL('../../asys-runtime/tools/asys-runtime', import.meta.url));
@@ -367,6 +368,106 @@ test('a coordinator chooses actions, which read its request as message', async t
   assert.deepEqual(run.variables.build.report, [{ built: 'a' }, { built: 'b' }]);
   const job = f.jobs().find(job => job.activityId === 'build');
   assert.deepEqual(job.metadata.actions.entries[0], { id: 'module', name: 'module', description: 'Build one module.', inputPaths: ['message.name'] });
+});
+
+test('grouped actions reject encoded input, let the coordinator retry, and preserve the exact assignment', async t => {
+  const f = await fixture(t), hold = join(f.root, 'finish-coordinator');
+  const assignment = 'Implement one HAL feature. Acceptance: targeted tests pass. Do not repeat the full project.';
+  await f.start(document({
+    surgeon: { choose: { coordinator: 'coordinator', actions: ['implement'], input: { select: [], hold } }, next: 'done' },
+    implement: { group: { start: 'outcome', steps: {
+      outcome: { run: 'program', input: {
+        request: 'Assignment and acceptance criteria:\n${message.request}\n\nProject context:\n${request}',
+      }, next: 'after' },
+      // This depends on a result that does not exist at the dispatch boundary.
+      after: { run: 'program', input: { request: '${"Reviewed: " + outcome.request}' } },
+    } } },
+    done: { end: 'Done' },
+  }), { request: 'Reimplement the whole OS' });
+  const surgeon = await until(() => f.jobs().find(job => job.metadata?.actions && job.status === 'submitted'));
+  const entries = surgeon.metadata.actions.entries;
+  const actions = new Actions((await f.queue.paths(surgeon.id)).directory, entries);
+  const start = actionTools(actions).find(tool => tool.name === 'start_action');
+  assert.match(start.description, /implement reads message\.request/);
+  await assert.rejects(start.execute('bad', { action: 'implement', input: JSON.stringify({ request: assignment }) }),
+    /implement: invalid action input:.*request.*object.*JSON-encoded string/);
+  assert.equal(f.jobs().length, 1, 'no work starts for the malformed call');
+  assert.ok(!['failed', 'cancelled'].includes(f.runtime.getRun({ id: 'run' }).run.status));
+  const accepted = (await start.execute('corrected', { action: 'implement', input: { request: assignment } })).details;
+  const completed = await actions.wait(accepted.id);
+  const expected = `Assignment and acceptance criteria:\n${assignment}\n\nProject context:\nReimplement the whole OS`;
+  assert.equal(completed.result.outcome.request, expected);
+  assert.equal(f.jobs().find(job => job.activityId === 'implement/outcome').input.request, expected);
+  assert.equal(completed.result.after.request, `Reviewed: ${expected}`);
+  await writeFile(hold, 'done');
+  await finished(f);
+  assert.equal(f.runtime.getEvents({ runId: 'run', limit: 1000 }).events.filter(event => event.type === 'job.failed').length, 0);
+});
+
+test('a nested coordinator receives the outer assignment and dispatches its own message', async t => {
+  const f = await fixture(t), hold = join(f.root, 'finish-surgeon');
+  await f.start(document({
+    surgeon: { choose: { coordinator: 'coordinator', actions: ['testing'], input: { select: [], hold } }, next: 'done' },
+    testing: { group: { start: 'reply', steps: {
+      reply: { choose: { coordinator: 'coordinator', actions: ['deliver'], input: {
+        request: 'Mode: ${message.mode}. Surgeon asks: ${message.request}',
+        select: [{ action: 'deliver', input: { feature: 'Test just the assigned feature' } }],
+      } } },
+      deliver: { group: { start: 'outcome', steps: {
+        outcome: { run: 'program', input: { request: '${message.feature}' } },
+      } } },
+    } } },
+    done: { end: 'Done' },
+  }));
+  const surgeon = await until(() => f.jobs().find(job => job.activityId === 'surgeon' && job.status === 'submitted'));
+  assert.deepEqual(surgeon.metadata.actions.entries[0].inputPaths, ['message.mode', 'message.request']);
+  const actions = new Actions((await f.queue.paths(surgeon.id)).directory, surgeon.metadata.actions.entries);
+  const input = { mode: 'assess', request: 'Assess the HAL feature' };
+  await assert.rejects(actions.start('bad', 'testing', JSON.stringify(input)), /testing: invalid action input/);
+  assert.equal(f.jobs().length, 1);
+  const accepted = await actions.start('corrected', 'testing', input);
+  await actions.wait(accepted.id);
+  const tester = f.jobs().find(job => job.activityId === 'testing/reply');
+  assert.equal(tester.input.request, 'Mode: assess. Surgeon asks: Assess the HAL feature');
+  assert.deepEqual(tester.metadata.actions.entries[0].inputPaths, ['message.feature']);
+  assert.equal(f.jobs().find(job => job.activityId === 'testing/deliver/outcome').input.request, 'Test just the assigned feature');
+  await writeFile(hold, 'done');
+  await finished(f);
+});
+
+test('action validation respects optional fields, scalar messages, repeat wrappers and loop locals', async t => {
+  const f = await fixture(t), hold = join(f.root, 'finish-coordinator');
+  await f.start(document({
+    choose: { choose: { coordinator: 'coordinator', actions: ['optional', 'scalar', 'repeat', 'loop', 'args'], input: { select: [], hold } }, next: 'done' },
+    optional: { group: { start: 'work', steps: {
+      work: { run: 'program', input: { request: '${if message.request = null then "Default" else message.request}' } },
+    } } },
+    scalar: { run: 'program', input: { request: '${message}' } },
+    repeat: { repeat: { max: 1, step: { group: { start: 'work', steps: {
+      work: { run: 'program', input: { request: '${message.request}' } },
+    } } } } },
+    loop: { for_each: '${message.parts}', as: 'part', group: { start: 'work', steps: {
+      work: { run: 'program', input: { request: '${"Part: " + part}' } },
+    } } },
+    args: { run: 'program', args: ['${"--part=" + message.part}'] },
+    done: { end: 'Done' },
+  }));
+  const coordinatorJob = await until(() => f.jobs().find(job => job.metadata?.actions && job.status === 'submitted'));
+  const actions = new Actions((await f.queue.paths(coordinatorJob.id)).directory, coordinatorJob.metadata.actions.entries);
+  for (const [id, action, input, expected] of [
+    ['optional', 'optional', {}, { work: { request: 'Default' } }],
+    ['scalar', 'scalar', 'A plain string', { request: 'A plain string' }],
+    ['repeat', 'repeat', { request: 'One feature' }, { work: { request: 'One feature' } }],
+    ['loop', 'loop', { parts: ['A'] }, [{ work: { request: 'Part: A' } }]],
+  ]) {
+    const accepted = await actions.start(id, action, input);
+    assert.deepEqual((await actions.wait(accepted.id)).result, expected);
+  }
+  await assert.rejects(actions.start('bad-repeat', 'repeat', '{"request":"Lost"}'), /repeat: invalid action input/);
+  await assert.rejects(actions.start('bad-args', 'args', {}), /args: invalid action input/);
+  assert.equal(f.jobs().filter(job => job.activityId === 'args').length, 0);
+  await writeFile(hold, 'done');
+  await finished(f);
 });
 
 test('a failed action stops a coordinator that keeps waiting, and resume retries its failed job', async t => {
