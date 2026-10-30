@@ -6,7 +6,7 @@ import sys
 import time
 import uuid
 
-from .lifecycle import LaunchError
+from .lifecycle import ComponentHost, LaunchError
 from asys_runtime.channel import Reader, Writer, direction_root
 
 
@@ -74,7 +74,9 @@ class HumanHandler:
                     return False
             self.process.terminate()
         try:
-            self.process.wait(timeout=30)
+            # Allow the child's component cleanup budget, then the existing
+            # shutdown grace for claim release and process exit.
+            self.process.wait(timeout=ComponentHost.CLEANUP_TIMEOUT + 30)
         except subprocess.TimeoutExpired:
             self.process.kill()
             self.process.wait()

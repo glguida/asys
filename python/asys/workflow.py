@@ -525,8 +525,8 @@ def run(args):
     launcher = Launcher(args)
     def interrupt(*_):
         launcher.interrupted.set()
-        # Before resources exist, interrupt blocking stdin immediately. During
-        # lifecycle edits, let dcomp finish its transaction before cleanup.
+        # Before resources exist, interrupt blocking stdin immediately. Once
+        # setup starts, cancellable commands observe the event and unwind.
         if launcher.directory is None:
             raise Interrupted()
     previous = {sig: signal.signal(sig, interrupt) for sig in [signal.SIGINT, signal.SIGTERM]}

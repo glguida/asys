@@ -273,7 +273,8 @@ class EnvironmentHost(ComponentHost):
         name = self.names[role]
         self.say(f"Starting {'workflow' if role == 'engine' else role}: {name}")
         self.owned.append(name)
-        self.command(self.dcomp + ['add-component', *options, self.args.system, name, str(self.directory / directory)])
+        self.command(self.dcomp + ['add-component', *options, self.args.system, name, str(self.directory / directory)],
+                     timeout=None, cancellable=True)
 
     def observe(self, *, cleanup=False, timeout=120):
         document = self.document('view', '--json', self.args.system, cleanup=cleanup, timeout=timeout)

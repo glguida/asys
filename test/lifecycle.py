@@ -2,14 +2,16 @@
 import fcntl
 import json
 import os
+import signal
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT / "asys-runtime")]
@@ -41,7 +43,7 @@ class LifecycleTest(unittest.TestCase):
         time.sleep(.1)
         self.assertEqual(heartbeat.read_text(), saved, "a helper must not outlive its cancelled command")
 
-    def test_interrupt_waits_for_component_changes_but_cancels_builds(self):
+    def test_noncancellable_command_finishes_but_build_interrupts(self):
         marker = self.host.directory / "changed"
         command = [sys.executable, "-c", f"import time; time.sleep(.3); open({str(marker)!r}, 'w').close()"]
         timer = threading.Timer(.05, self.host.interrupted.set)
@@ -49,7 +51,7 @@ class LifecycleTest(unittest.TestCase):
         self.addCleanup(timer.join)
         with self.assertRaises(Interrupted):
             self.host.command(command)
-        self.assertTrue(marker.exists(), "a component change must finish before shutdown")
+        self.assertTrue(marker.exists(), "an explicitly noncancellable command finishes before shutdown")
         self.assertEqual(self.host.command([sys.executable, "-c", "print('cleanup')"], cleanup=True), "cleanup\n")
         self.host.interrupted.clear()
         timer = threading.Timer(.05, self.host.interrupted.set)
@@ -59,6 +61,136 @@ class LifecycleTest(unittest.TestCase):
         with self.assertRaises(Interrupted):
             self.host.command([sys.executable, "-c", f"import time; time.sleep(1); open({str(build)!r}, 'w').close()"], cancellable=True)
         self.assertFalse(build.exists())
+
+
+    def test_slow_component_add_has_no_build_deadline(self):
+        host = EnvironmentHost(SimpleNamespace(system='test'))
+        host.directory = self.host.directory
+        host.names = {'workers': 'worker'}
+        host.say = lambda message: None
+        clock = [0]
+        child = Mock(pid=123, returncode=None)
+        def communicate(timeout=None):
+            if not clock[0]:
+                clock[0] = 130
+                raise subprocess.TimeoutExpired('add-component', timeout)
+            child.returncode = 0
+            return '', None
+        child.communicate.side_effect = communicate
+        with patch('asys.lifecycle.subprocess.Popen', return_value=child), \
+                patch('asys.lifecycle.time.monotonic', side_effect=lambda: clock[0]), \
+                patch('asys.lifecycle.os.killpg') as terminate:
+            host.add('workers', 'environment', [])
+            terminate.assert_not_called()
+        self.assertEqual(host.owned, ['worker'])
+
+    def test_component_add_interrupt_terminates_the_running_command(self):
+        host = EnvironmentHost(SimpleNamespace(system='test'))
+        host.directory = self.host.directory
+        host.names = {'workers': 'worker'}
+        host.say = lambda message: None
+        child = Mock(pid=123, returncode=None)
+        completed = []
+        waiting = [True]
+        def communicate(timeout=None):
+            if waiting[0]:
+                waiting[0] = False
+                host.interrupted.set()
+                raise subprocess.TimeoutExpired('add-component', timeout)
+            if child.returncode != -15:
+                completed.append('component applied')
+                child.returncode = 0
+            return '', None
+        child.communicate.side_effect = communicate
+        def terminate_group(pid, sig):
+            self.assertEqual((pid, sig), (123, signal.SIGTERM))
+            child.returncode = -15
+        with patch('asys.lifecycle.subprocess.Popen', return_value=child), \
+                patch('asys.lifecycle.os.killpg', side_effect=terminate_group) as terminate:
+            with self.assertRaises(Interrupted):
+                host.add('workers', 'environment', [])
+        terminate.assert_called_once()
+        self.assertEqual(completed, [])
+        self.assertEqual(host.owned, ['worker'], 'retain ownership for cleanup inspection')
+
+    def test_slow_removal_uses_remaining_cleanup_budget(self):
+        for duration, success in [(45, True), (121, False)]:
+            with self.subTest(duration=duration):
+                self.host.owned = ['worker']
+                document = {'components': [{'name': 'worker'}, {'name': 'unrelated'}]}
+                clock, removed, children = [0], [], []
+                def start(argv, **kwargs):
+                    child = Mock(pid=123, returncode=None)
+                    children.append(child)
+                    waiting = [argv[-3:] == ['rm-component', 'test', 'worker']]
+                    def communicate(timeout=None):
+                        if child.returncode == -15:
+                            return '', None
+                        if waiting[0]:
+                            waiting[0] = False
+                            clock[0] += duration
+                            raise subprocess.TimeoutExpired(argv, timeout)
+                        if argv[-3:] == ['rm-component', 'test', 'worker']:
+                            removed.append('worker')
+                        child.returncode = 0
+                        return '', None
+                    child.communicate.side_effect = communicate
+                    return child
+                def terminate_group(*args):
+                    children[-1].returncode = -15
+                with patch.object(self.host, 'document', return_value=document), \
+                        patch('asys.lifecycle.subprocess.Popen', side_effect=start), \
+                        patch('asys.lifecycle.time.monotonic', side_effect=lambda: clock[0]), \
+                        patch('asys.lifecycle.os.killpg', side_effect=terminate_group) as terminate:
+                    self.assertEqual(self.host.cleanup_components(), success)
+                    if success:
+                        terminate.assert_not_called()
+                        self.assertEqual(removed, ['worker'])
+                        self.assertEqual(self.host.owned, [])
+                    else:
+                        terminate.assert_called_once()
+                        self.assertEqual(removed, [])
+                        self.assertEqual(self.host.owned, ['worker'])
+                self.assertEqual(document['components'][-1], {'name': 'unrelated'})
+
+    def test_component_add_interrupt_stops_actual_command_helpers(self):
+        host = EnvironmentHost(SimpleNamespace(system='test'))
+        host.directory = self.host.directory
+        host.names = {'workers': 'worker'}
+        host.say = lambda message: None
+        ready = host.directory / 'ready'
+        heartbeat = host.directory / 'add-helper-heartbeat'
+        completed = host.directory / 'add-completed'
+        helper = ("import time\nfrom pathlib import Path\n"
+                  f"p = Path({str(heartbeat)!r})\n"
+                  "for i in range(100):\n"
+                  " with p.open('a') as f: f.write('tick\\n')\n"
+                  " time.sleep(.02)\n")
+        script = host.directory / 'add.py'
+        script.write_text("import subprocess, sys, time\nfrom pathlib import Path\n"
+                          f"subprocess.Popen([sys.executable, '-c', {helper!r}])\n"
+                          f"Path({str(ready)!r}).touch()\n"
+                          "time.sleep(1)\n"
+                          f"Path({str(completed)!r}).touch()\n")
+        host.dcomp = [sys.executable, str(script)]
+        done = threading.Event()
+        def interrupt_after_start():
+            while not done.wait(.01):
+                if ready.exists() and heartbeat.exists():
+                    host.interrupted.set()
+                    return
+        thread = threading.Thread(target=interrupt_after_start)
+        thread.start()
+        try:
+            with self.assertRaises(Interrupted):
+                host.add('workers', 'environment', [])
+        finally:
+            done.set()
+            thread.join()
+        self.assertFalse(completed.exists())
+        saved = heartbeat.read_text()
+        time.sleep(.1)
+        self.assertEqual(heartbeat.read_text(), saved)
 
     def test_cleanup_removes_only_owned_components_in_reverse_order(self):
         self.host.owned = ["workers", "workflow", "never-started"]
@@ -96,22 +228,46 @@ class LifecycleTest(unittest.TestCase):
             execute.assert_not_called()
         self.assertEqual(self.host.owned, ["workers"])
 
-    def test_cleanup_completes_this_launchers_interrupted_operation_then_removes_components(self):
-        self.host.owned = ["workers", "workflow"]
-        pending = {"components": [{"name": name} for name in self.host.owned], "operation": "apply", "phase": "commit"}
-        settled = {"components": [{"name": name} for name in self.host.owned]}
-        views = iter([pending, settled])
+    def test_cleanup_never_resumes_a_pending_system_operation(self):
+        for present in [['unrelated'], ['workers', 'workflow', 'unrelated']]:
+            with self.subTest(present=present):
+                self.host.owned = ['workers', 'workflow']
+                pending = {'components': [{'name': name} for name in present],
+                           'operation': 'apply', 'phase': 'commit'}
+                settled = {'components': pending['components']}
+                with patch.object(self.host, 'document', side_effect=[pending, settled]), \
+                        patch.object(self.host, 'command') as execute, \
+                        patch.object(self.host, 'say') as say:
+                    self.assertFalse(self.host.cleanup_components())
+                    execute.assert_not_called()
+                self.assertEqual(self.host.owned, ['workers', 'workflow'])
+                self.assertIn('pending operation', say.call_args.args[0])
+
+    def test_cleanup_reports_removal_failure_without_interpreting_error_prose(self):
+        self.host.owned = ['worker']
+        settled = {'components': [{'name': 'worker'}, {'name': 'unrelated'}]}
         commands = []
-        def command(args, **options):
-            self.assertTrue(options["cleanup"])
+        def command(args, **kwargs):
             commands.append(args)
-            return ""
-        with patch.object(self.host, "document", side_effect=lambda *a, **k: next(views)), patch.object(self.host, "command", side_effect=command):
-            self.assertTrue(self.host.cleanup_components())
-        self.assertEqual(commands[0], self.host.dcomp + ["resume", "test"])
-        self.assertEqual(commands[-2:], [self.host.dcomp + ["rm-component", "test", "workflow"],
-                                         self.host.dcomp + ["rm-component", "test", "workers"]])
-        self.assertEqual(self.host.owned, [])
+            if args == self.host.dcomp + ['rm-component', 'test', 'worker']:
+                raise LaunchError('error: another dcomp operation is running for "test"')
+            return ''
+        with patch.object(self.host, 'document', return_value=settled), \
+                patch.object(self.host, 'command', side_effect=command):
+            self.assertFalse(self.host.cleanup_components())
+        self.assertEqual(commands, [self.host.dcomp + ['logs', 'test', 'worker'],
+                                    self.host.dcomp + ['rm-component', 'test', 'worker']])
+        self.assertEqual(self.host.owned, ['worker'])
+
+    def test_failed_command_reads_only_a_bounded_log_tail(self):
+        log = self.host.directory / 'commands.log'
+        with log.open('wb') as output:
+            output.seek(8 * 1024 * 1024)
+            output.write(b'old diagnostic\n')
+        with patch.object(Path, 'read_text', side_effect=AssertionError('unbounded log read')):
+            with self.assertRaisesRegex(LaunchError, 'permission denied'):
+                self.host.command([sys.executable, '-c',
+                    "import sys; print('permission denied', file=sys.stderr); sys.exit(1)"])
 
     def test_machine_api_and_component_health_are_checked(self):
         with patch.object(self.host, "command", return_value=json.dumps({"api_version": 1})):

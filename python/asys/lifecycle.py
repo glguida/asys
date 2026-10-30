@@ -26,6 +26,9 @@ class Interrupted(Exception):
 
 
 class ComponentHost:
+    # Use the existing command deadline for the whole cleanup operation.
+    CLEANUP_TIMEOUT = 120
+
     def __init__(self, args):
         self.args = args
         self.directory = None
@@ -56,7 +59,7 @@ class ComponentHost:
             log.flush()
             child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=log, text=True, start_new_session=True)
-            # timeout=None waits for the command to finish; it remains cancellable.
+            # With no deadline, interruption still works when cancellable=True.
             deadline = None if timeout is None else time.monotonic() + timeout
             try:
                 while True:
@@ -88,7 +91,13 @@ class ComponentHost:
                 raise
             log.write(output)
         if child.returncode:
-            detail = (self.directory / "commands.log").read_text()[-4000:].strip()
+            # Keep diagnostics bounded even when a long-running handler has a large log.
+            with (self.directory / "commands.log").open("rb") as log:
+                end = log.seek(0, os.SEEK_END)
+                start = max(0, end - 4000)
+                log.seek(start)
+                tail = log.read(4000)
+            detail = tail.decode(errors="replace").strip()
             raise LaunchError(f"Command failed ({child.returncode}): {shlex.join(command)}\n{detail}")
         if not cleanup:
             self.check_interrupt()
@@ -114,31 +123,34 @@ class ComponentHost:
     def cleanup_components(self, log_name="components.log"):
         if not self.owned:
             return True
+        deadline = time.monotonic() + self.CLEANUP_TIMEOUT
+
+        def remaining():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise CommandTimeout(f"Timed out cleaning up components on {self.args.system}")
+            return left
+
         try:
-            document = self.document("view", "--json", self.args.system, cleanup=True)
+            document = self.document("view", "--json", self.args.system,
+                                     cleanup=True, timeout=remaining())
             if document.get("operation"):
-                present = {item["name"] for item in document.get("components", [])} & set(self.owned)
-                if not present:
-                    raise LaunchError(f"dcomp has a pending operation; inspect {self.args.system} before cleanup")
-                # This launcher's own edit was interrupted (for example dcomp received a
-                # signal mid-transaction). Leaving the operation recorded would block every
-                # later launch on the shared system, so let dcomp finish it, then clean up.
-                self.say(f"Completing the interrupted dcomp operation on {self.args.system} before cleanup")
-                self.command(self.dcomp + ["resume", self.args.system], cleanup=True, timeout=600)
-                document = self.document("view", "--json", self.args.system, cleanup=True)
-                if document.get("operation"):
-                    raise LaunchError(f"dcomp still has a pending operation after resume; inspect {self.args.system} before cleanup")
+                # Component membership does not identify the owner of a shared
+                # dcomp transaction. Leave it for explicit operator recovery.
+                raise LaunchError(f"dcomp has a pending operation; inspect {self.args.system} before cleanup")
             components = {item["name"] for item in document["components"]} & set(self.owned)
             if components:
                 try:
-                    logs = self.command(self.dcomp + ["logs", self.args.system, *sorted(components)], cleanup=True)
+                    logs = self.command(self.dcomp + ["logs", self.args.system, *sorted(components)],
+                                        cleanup=True, timeout=remaining())
                     with (self.directory / log_name).open("a") as output:
                         output.write(logs)
                 except Exception as error:
                     self.say(f"Could not save component logs: {error}")
             for name in list(reversed(self.owned)):
                 if name in components:
-                    self.command(self.dcomp + ["rm-component", self.args.system, name], cleanup=True)
+                    self.command(self.dcomp + ["rm-component", self.args.system, name],
+                                 cleanup=True, timeout=remaining())
                 self.owned.remove(name)
         except Exception as error:
             self.say(f"Component cleanup is incomplete: {error}\nState: {self.directory}")

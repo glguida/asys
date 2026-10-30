@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'python'), str(ROOT / 'asys-runtime')]
-from asys.lifecycle import CommandTimeout, Interrupted, RecoveryRequired
+from asys.lifecycle import CommandTimeout, ComponentHost, Interrupted, RecoveryRequired
 from asys.workflow import Launcher
 from asys import workflow
 from asys.single_job import SingleJob, run as run_single_job
@@ -423,6 +424,51 @@ class HealthRecovery(unittest.TestCase):
         handler.process.terminate.side_effect = terminate
         self.assertTrue(handler.close(preserve=True))
         handler.process.terminate.assert_called_once()
+
+    def test_human_close_waits_for_bounded_child_cleanup(self):
+        from asys.human import HumanHandler
+        for duration in [45, 90]:
+            with self.subTest(duration=duration):
+                host, _ = self.launcher()
+                handler = HumanHandler(host, 'private-human')
+                child = handler.process = Mock()
+                child.poll.return_value = None
+                child.returncode = None
+                finished = []
+                def wait(timeout=None):
+                    self.assertEqual(timeout, 150)
+                    if timeout is not None and timeout < duration:
+                        raise subprocess.TimeoutExpired('human-handler', timeout)
+                    finished.append('cleanup and claim release complete')
+                    child.returncode = 130
+                    return child.returncode
+                child.wait.side_effect = wait
+                self.assertTrue(handler.close())
+                self.assertEqual(finished, ['cleanup and claim release complete'])
+                child.terminate.assert_called_once()
+                child.kill.assert_not_called()
+                host.say.assert_not_called()
+
+    def test_human_close_kills_child_that_exceeds_cleanup_and_shutdown_budget(self):
+        from asys.human import HumanHandler
+        host, _ = self.launcher()
+        handler = HumanHandler(host, 'private-human')
+        child = handler.process = Mock()
+        child.poll.return_value = None
+        def wait(timeout=None):
+            if timeout is not None:
+                self.assertEqual(timeout, 150)
+                raise subprocess.TimeoutExpired('human-handler', timeout)
+            child.kill.assert_called_once()
+            child.returncode = -9
+            return child.returncode
+        child.wait.side_effect = wait
+        self.assertFalse(handler.close())
+        child.terminate.assert_called_once()
+        child.kill.assert_called_once()
+        self.assertEqual(child.wait.call_count, 2)
+        host.say.assert_called_once_with(
+            'Human handler cleanup did not finish; inspect component private-human')
 
     def test_private_human_can_reattach_with_existing_workflow(self):
         attached, document = self.prepare_reattachment(human=True)
