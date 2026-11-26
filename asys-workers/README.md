@@ -99,6 +99,15 @@ can run a peer worker, giving directed request/reply without a separate transpor
 Shared workspace records carry public team knowledge. An agent inbox for
 unsolicited messages is not provided by those calls.
 
+Native `workflow/1` coordinators also receive `cancel_action`. It accepts a
+previous `start_action` request ID, persists cancellation intent, and waits for
+that action to settle. A withdrawn action returns `status: "cancelled"` without
+a result; a completion that reaches the runtime queue first retains its real
+result. Repeating cancellation is safe, including after engine recovery.
+Other actions and the coordinator continue. Cancelling a Human action withdraws
+the outstanding question; it does not supply a Human answer. Legacy BPMN
+coordinators do not advertise this tool.
+
 Ordinary agent jobs start fresh. `parameters.session` explicitly selects a
 continuing conversation in the workspace, scoped by agent asset name and session
 key. The dispatcher passes its saved file to the existing Pi session loader and

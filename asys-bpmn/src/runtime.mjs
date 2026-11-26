@@ -112,6 +112,11 @@ export class WorkflowRuntime {
       const previousId = job.id;
       job.id = randomUUID().replaceAll('-', '');
       job.metadata = { ...job.metadata, retry_of: previousId };
+      // Advertise current native action capabilities only on the replacement
+      // assignment; requests for existing jobs remain immutable.
+      if (point.engine === FLOW_ENGINE && job.metadata.actions) {
+        job.metadata.actions = { ...job.metadata.actions, cancel: true };
+      }
       delete job.cancelRequested;
       delete job.result;
       delete job.error;

@@ -17,5 +17,5 @@ export function workflowResources(jobDirectory, request = join(jobDirectory, 're
   }
   // The queue request carries metadata; action requests belong to the outer
   // execution directory watched by the engine, including during inner phases.
-  return { extensions, tools: actions ? actionTools(new Actions(actionsDirectory, actions.entries)) : [] };
+  return { extensions, tools: actions ? actionTools(new Actions(actionsDirectory, actions.entries, { cancel: actions.cancel === true })) : [] };
 }

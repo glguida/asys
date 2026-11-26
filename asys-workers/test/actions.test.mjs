@@ -1,6 +1,53 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { actionTools } from '../src/actions.mjs';
+import { Actions, actionTools } from '../src/actions.mjs';
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { writeJSON } from '../../asys-runtime/javascript/queue.mjs';
+
+test('cancellation is capability-gated and rejects unknown action IDs before publication', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'asys-actions-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  assert.ok(!actionTools(new Actions(directory, [])).some(tool => tool.name === 'cancel_action'));
+  const actions = new Actions(directory, [{ id: 'approval' }], { cancel: true });
+  assert.ok(actionTools(actions).some(tool => tool.name === 'cancel_action'));
+  await assert.rejects(actions.cancel('bad'), /Invalid action request ID/);
+  await assert.rejects(actions.cancel('a'.repeat(64)), /Unknown action request ID/);
+});
+
+for (const inherited of [false, true]) for (const status of ['cancelled', 'completed']) {
+  test(`cancellation is durable and idempotent and preserves ${status} (inherited: ${inherited})`, async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'asys-actions-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const actions = new Actions(directory, [{ id: 'approval' }], { cancel: true });
+    const id = 'a'.repeat(64), request = { id, action: 'approval', input: {} };
+    for (const sub of ['requests', 'results']) await mkdir(join(directory, 'actions', sub), { recursive: true });
+    if (!inherited) await writeJSON(join(directory, 'actions/requests', `${id}.json`), request);
+    await writeJSON(join(directory, 'actions/results', `${id}.json`), { request, status,
+      ...(status === 'completed' && { result: { answer: 'actual owner answer' } }) });
+    const result = await actions.cancel(id);
+    assert.deepEqual(await actions.cancel(id), result);
+    assert.deepEqual(await actions.wait(id), result);
+    assert.deepEqual(JSON.parse(await readFile(join(directory, 'actions/cancellations', `${id}.json`))), { id });
+    assert.equal(result.status, status);
+    if (status === 'cancelled') assert.equal('result' in result, false);
+    else assert.deepEqual(result.result, { answer: 'actual owner answer' });
+  });
+}
+
+test('inherited cancellation rejects mismatched IDs and actions outside this coordinator', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'asys-actions-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const actions = new Actions(directory, [{ id: 'approval' }], { cancel: true });
+  const id = 'a'.repeat(64);
+  await mkdir(join(directory, 'actions/results'), { recursive: true });
+  for (const request of [{ id: 'b'.repeat(64), action: 'approval' }, { id, action: 'foreign' }]) {
+    await writeJSON(join(directory, 'actions/results', `${id}.json`), { request, status: 'running' });
+    await assert.rejects(actions.cancel(id), /Unknown action request ID/);
+    await assert.rejects(readFile(join(directory, 'actions/cancellations', `${id}.json`)), { code: 'ENOENT' });
+  }
+});
 
 test('the coordinator sees which action input fields its workflow consumes', () => {
   const actions = { entries: [

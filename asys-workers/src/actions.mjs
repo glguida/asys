@@ -8,7 +8,9 @@ import { isDeepStrictEqual } from 'node:util';
 // A program can use these filesystem actions without Pi or BPMN. The producer
 // advertises available actions in the immutable job request's metadata.
 export class Actions {
-  constructor(jobDirectory, entries) { this.directory = join(jobDirectory, 'actions'); this.entries = entries; }
+  constructor(jobDirectory, entries, { cancel = false } = {}) {
+    this.directory = join(jobDirectory, 'actions'); this.entries = entries; this.canCancel = cancel;
+  }
   async start(id, action, input, { signal } = {}) {
     if (!this.entries.some(entry => entry.id === action)) throw new Error(`Unknown action ${action}`);
     id = digest(id);
@@ -29,11 +31,31 @@ export class Actions {
       try { state = await readJSON(join(this.directory, 'results', `${id}.json`)); }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
       if (state?.status === 'failed') throw new Error(state.error);
-      if (state && (state.status === 'completed' || (accepted && state.status === 'running'))) {
+      if (state && (['completed', 'cancelled'].includes(state.status) || (accepted && state.status === 'running'))) {
         return { id, action: state.request.action, status: state.status, ...(state.status === 'completed' && { result: state.result }) };
       }
       await setTimeout(50, undefined, { signal });
     }
+  }
+  async cancel(id, { signal } = {}) {
+    if (!this.canCancel) throw new Error('This workflow does not support action cancellation');
+    if (!/^[a-f0-9]{64}$/u.test(id)) throw new Error('Invalid action request ID');
+    let request;
+    try { request = await readJSON(join(this.directory, 'requests', `${id}.json`)); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      // Job-replacing resume republishes inherited actions here, without
+      // copying their original request files into the new coordinator job.
+      let state;
+      try { state = await readJSON(join(this.directory, 'results', `${id}.json`)); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (['running', 'completed', 'cancelled', 'failed'].includes(state?.status)) request = state.request;
+    }
+    if (request?.id !== id || !this.entries.some(entry => entry.id === request.action)) throw new Error('Unknown action request ID');
+    signal?.throwIfAborted();
+    makeDirectory(join(this.directory, 'cancellations'), { recursive: true, mode: 0o700 });
+    await writeJSON(join(this.directory, 'cancellations', `${id}.json`), { id });
+    return this.wait(id, { signal });
   }
   async list() {
     try { return await readJSON(join(this.directory, 'state.json')); }
@@ -59,5 +81,9 @@ export function actionTools(actions) {
     { name: 'wait_action', label: 'Wait for work', description: 'Wait for a previously started action to complete and return its result.',
       parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
       async execute(_callId, args, signal) { return text(await actions.wait(args.id, { signal })); } },
+    ...(actions.canCancel ? [{ name: 'cancel_action', label: 'Cancel work',
+      description: 'Request cancellation of one previously started action and wait for acknowledgement. Returns cancelled, or its real result if completion won the race. Other actions and the coordinator continue.',
+      parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
+      async execute(_callId, args, signal) { return text(await actions.cancel(args.id, { signal })); } }] : []),
   ];
 }

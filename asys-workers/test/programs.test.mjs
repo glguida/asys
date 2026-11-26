@@ -208,7 +208,9 @@ for (const pooled of [false, true]) {
   }
 }
 
-test('the environment supplies agent memory; job data cannot replace the global system prompt', async t => {
+for (const workflowAssigned of [false, true]) test(workflowAssigned
+  ? 'runtime workflow metadata supplies action tools while the environment supplies agent configuration'
+  : 'ordinary job input cannot replace the global system prompt or grant action tools', async t => {
   const f = await fixture(t, { agentArgs: ['--model', 'fixture/model'] });
   await writeFile(join(f.environment, 'agents/test/memory.md'), 'RETAINED_LESSON: Inspect the evidence.');
   const requests = [];
@@ -222,13 +224,21 @@ test('the environment supplies agent memory; job data cannot replace the global 
   }); } }));
   f.start({ DCOMP_IN_INFERENCE: await listen(t, server, join(f.root, 'provider.sock')) });
   const prompt = 'Inspect the deliverables.';
-  await f.queue.submit('agent', 'review', { input: { prompt, system: 'JOB_DATA_MUST_NOT_CONFIGURE_SYSTEM_PROMPT', model: 'wrong/model' }, metadata: { actions: { version: 1, entries: [{ id: 'unexpected' }] } } });
+  const actions = { version: 1, entries: [{ id: 'review' }] };
+  await f.queue.submit('agent', 'review', {
+    input: { prompt, system: 'JOB_DATA_MUST_NOT_CONFIGURE_SYSTEM_PROMPT', model: 'wrong/model', metadata: { actions } },
+    ...(workflowAssigned && { metadata: { actions } }),
+  });
   const state = await f.queue.wait('review', { timeoutMs: 10000 });
   assert.equal(state.status, 'done', state.error);
   const { context } = requests[0];
   assert.doesNotMatch(systemPromptOf(context), /JOB_DATA_MUST_NOT_CONFIGURE_SYSTEM_PROMPT|ASYS_RESULT/);
   assert.match(systemPromptOf(context), /RETAINED_LESSON/);
-  assert.ok(!toolsOf(context).some(tool => ['list_actions', 'start_action', 'wait_action'].includes(tool.name)));
+  const toolNames = toolsOf(context).map(tool => tool.name);
+  for (const name of ['list_actions', 'start_action', 'wait_action']) {
+    assert.equal(toolNames.filter(tool => tool === name).length, workflowAssigned ? 1 : 0);
+  }
+  assert.ok(!toolNames.includes('cancel_action'));
   const common = (await readFile(new URL('../src/system.md', import.meta.url), 'utf8')).trim();
   assert.ok(systemPromptOf(context).startsWith(common + '\n\n'));
   assert.deepEqual(conversationOf(context)[0].content, [{ type: 'text', text: prompt }]);

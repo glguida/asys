@@ -176,7 +176,8 @@ export class FlowExecution {
   frame(parent, scope, cursor, variables, extra = {}) {
     const id = `f${++this.state.sequence}`;
     this.state.frames[id] = { id, parent: parent?.id ?? null, scope, cursor, variables: copy(variables ?? {}),
-      locals: {}, status: 'running', visits: {}, completed: [], workspace: parent?.workspace ?? this.record.workspace, ...extra };
+      locals: {}, status: 'running', visits: {}, completed: [], workspace: parent?.workspace ?? this.record.workspace,
+      ...(parent?.cancelRequested && { cancelRequested: true }), ...extra };
     return this.state.frames[id];
   }
 
@@ -197,6 +198,7 @@ export class FlowExecution {
     try {
       while (frame.status === 'running' && frame.cursor) {
         this.abort.signal.throwIfAborted();
+        if (frame.cancelRequested && !frame.step) { frame.status = 'cancelled'; break; }
         const name = frame.cursor, step = map[name];
         if (!object(step)) throw new Error(`${frame.scope.file}: no step ${name}`);
         if (!frame.step) {
@@ -209,7 +211,7 @@ export class FlowExecution {
         try {
           outcome = await this.withTimeout(frame, name, step, () => this.runStep(frame, name, step));
         } catch (error) {
-          if (this.abort.signal.aborted || frame.status !== 'running') throw error;
+          if (this.abort.signal.aborted || frame.status !== 'running' || frame.cancelRequested) throw error;
           const target = error.timedOut ? step.on_timeout ?? step.on_error : step.on_error;
           this.stepEvent('step.failed', frame, name, { ...errorRecord(error), next: target ?? null });
           if (!target) throw error;
@@ -241,7 +243,7 @@ export class FlowExecution {
       if (frame.status === 'running') frame.status = 'completed';
     } catch (error) {
       if (frame.status === 'running' && !this.abort.signal.aborted) {
-        frame.status = 'failed';
+        frame.status = frame.cancelRequested ? 'cancelled' : 'failed';
         frame.error = errorRecord(error);
         await this.checkpoint();
       }
@@ -416,6 +418,7 @@ export class FlowExecution {
     const state = frame.step;
     if (!('message' in state)) {
       const signal = this.stepSignal(frame);
+      signal.throwIfAborted();
       await new Promise((resolve, reject) => {
         const waiter = { state, resolve };
         const list = this.waiters.get(step.wait) ?? [];
@@ -514,10 +517,15 @@ export class FlowExecution {
       .filter(entry => entry.request.action === action && entry.status === 'completed').map(entry => copy(entry.result))]));
     const start = (id, action) => {
       const child = this.state.frames[action.child];
-      running.set(id, (child.status === 'running' ? this.runFrame(child) : Promise.resolve()).then(() => {
-        Object.assign(action, { status: 'completed', result: this.result(child) });
+      running.set(id, (async () => {
+        if (action.cancelRequested) await this.cancelActionFrame(child);
+        if (child.status === 'running') await this.runFrame(child);
+      })().then(() => {
+        if (child.status === 'completed') Object.assign(action, { status: 'completed', result: this.result(child) });
+        else Object.assign(action, { status: 'cancelled' });
       }, error => {
-        if (!state.finishing) Object.assign(action, { status: 'failed', error: error.message });
+        if (this.abort.signal.aborted) return; // Recovery must reissue unfinished cancellation.
+        if (!state.finishing && !action.cancelRequested) Object.assign(action, { status: 'failed', error: error.message });
         else Object.assign(action, { status: 'cancelled' });
       }).finally(() => { running.delete(id); this.schedule(); }));
     };
@@ -525,7 +533,7 @@ export class FlowExecution {
 
     let outcome;
     const coordinator = this.job(frame, name, { run: spec.coordinator, input: spec.input ?? {}, workspace: state.workspace }, this.context(frame),
-      { metadata: { actions: { version: 1, entries } } });
+      { metadata: { actions: { version: 1, entries, cancel: true } } });
     coordinator.then(result => { outcome = { result }; }, error => { outcome = { error }; });
     let directory;
     const published = new Map();
@@ -543,10 +551,22 @@ export class FlowExecution {
         const job = this.record.jobs[this.jobKey(frame, name)];
         if (!directory && ['submitted', 'completed'].includes(job?.status)) {
           directory = join((await this.queue.paths(job.id)).directory, 'actions');
-          for (const sub of ['requests', 'results']) makeDirectory(join(directory, sub), { recursive: true, mode: 0o700 });
+          for (const sub of ['requests', 'results', 'cancellations']) makeDirectory(join(directory, sub), { recursive: true, mode: 0o700 });
         }
         if (directory) {
           await this.requests(frame, directory, state, map, spec.actions, available, start, publish);
+          for (const file of (await readdir(join(directory, 'cancellations'))).sort()) {
+            if (!/^[a-f0-9]{64}\.json$/u.test(file)) continue;
+            const id = file.slice(0, -5), action = state.actions[id];
+            if (action?.status !== 'running') continue;
+            const request = await readJSON(join(directory, 'cancellations', file));
+            if (request.id !== id) continue;
+            if (!action.cancelRequested) {
+              action.cancelRequested = true;
+              await this.checkpoint();
+            }
+            await this.cancelActionFrame(this.state.frames[action.child]);
+          }
           for (const [id, action] of Object.entries(state.actions)) {
             const { child: _child, ...visible } = action;
             await publish(join(directory, 'results', `${id}.json`), visible);
@@ -643,11 +663,13 @@ export class FlowExecution {
     const key = this.jobKey(frame, name, item);
     let job = this.record.jobs[key];
     if (!job) {
+      if (frame.cancelRequested) throw new StepFailure('Action cancelled', { code: 'CANCELLED' });
       const input = this.value(copy(step.input ?? {}), context);
       const args = this.value(copy(step.args ?? []), context);
       if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string')) throw new Error(`${name}: args must be strings`);
       const activity = this.activityId(frame, name);
       const workspace = await this.workspace(frame, step, context);
+      if (frame.cancelRequested) throw new StepFailure('Action cancelled', { code: 'CANCELLED' });
       job = this.record.jobs[key] = { id: randomUUID().replaceAll('-', ''), activityId: activity, type: step.run, args, input, workspace,
         status: 'publishing', metadata: { name, workflow_id: this.record.workflowId, run_id: this.record.id,
           environment: this.record.environment, activity_id: activity, execution_id: key, file: frame.scope.file,
@@ -666,8 +688,8 @@ export class FlowExecution {
       await this.queue.submit(job.type, job.id, { directory, workspace: job.workspace ?? this.record.workspace, args: job.args, input: job.input, metadata: job.metadata });
       job.status = 'submitted';
       await this.checkpoint();
-      if (job.cancelRequested) await this.queue.cancel(job.id);
     }
+    if (job.cancelRequested) await this.queue.cancel(job.id);
     this.working++;
     this.schedule();
     let outcome;
@@ -695,13 +717,33 @@ export class FlowExecution {
   }
 
   async cancelJob(job) {
-    if (!job || ['completed', 'failed'].includes(job.status) || job.cancelRequested) return;
-    job.cancelRequested = true;
-    await this.checkpoint();
+    if (!job || ['completed', 'failed'].includes(job.status)) return;
+    if (!job.cancelRequested) {
+      job.cancelRequested = true;
+      await this.checkpoint();
+    }
     if (job.status === 'submitted') await this.queue.cancel(job.id);
   }
 
   cancelJobs() { return Promise.all(Object.values(this.record.jobs).map(job => this.cancelJob(job))); }
+
+  // Keep an in-flight successful result: queue cancellation is conditional on
+  // the job still being active. Stop later steps, waits and descendants, and
+  // reissue the same durable intent after recovery.
+  async cancelActionFrame(frame) {
+    if (frame?.status !== 'running') return;
+    const step = frame.step;
+    frame.cancelRequested = true;
+    await this.checkpoint();
+    if (!step) return;
+    this.stepControllers.get(step)?.abort(new StepFailure('Action cancelled', { code: 'CANCELLED' }));
+    const { name, visit } = step;
+    const mine = new RegExp(`^${frame.id}:${name}(#\\d+)?:${visit}$`, 'u');
+    await Promise.all(Object.entries(this.record.jobs).filter(([key]) => mine.test(key)).map(([, job]) => this.cancelJob(job)));
+    for (const id of [...step.branches ?? [], ...Object.values(step.children ?? {})]) {
+      await this.cancelActionFrame(this.state.frames[id]);
+    }
+  }
 
   // Cancel what FRAME's current step started: its jobs, waits and timers, and
   // every child frame with what it started in turn. ONLY limits the
@@ -728,6 +770,7 @@ export class FlowExecution {
   stepSignal(frame) {
     let controller = this.stepControllers.get(frame.step);
     if (!controller) this.stepControllers.set(frame.step, controller = new AbortController());
+    if (frame.cancelRequested) controller.abort(new StepFailure('Action cancelled', { code: 'CANCELLED' }));
     return AbortSignal.any([this.abort.signal, controller.signal]);
   }
 

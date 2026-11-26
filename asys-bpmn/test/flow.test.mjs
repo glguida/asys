@@ -15,6 +15,9 @@ import { WorkflowRuntime } from '../src/runtime.mjs';
 import { FLOW_ENGINE } from '../src/flow.mjs';
 import { GitWorkspaces } from '../src/git-workspaces.mjs';
 import { Actions, actionTools } from '../../asys-workers/src/actions.mjs';
+import { workflowResources } from '../../asys-workers/src/workflow-resources.mjs';
+import { HumanService } from '../../asys-human-interface/src/human-service.mjs';
+import { humanServer } from '../../asys-human-interface/src/human-server.mjs';
 import { until } from './helpers.mjs';
 
 const executor = fileURLToPath(new URL('../../asys-runtime/tools/asys-runtime', import.meta.url));
@@ -42,20 +45,31 @@ const document = (steps, extra = {}, files = {}) => ({ root: 'main.yaml', files:
   'main.yaml': { data: { asys: 'workflow/1', name: 'Test', start: Object.keys(steps)[0], steps, ...extra }, calls: extra.calls ?? {} },
   ...files } });
 
-async function fixture(t) {
+async function fixture(t, { human = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'asys-flow-'));
   await mkdir(join(root, 'workspace'));
   const environments = new Environments(join(root, 'runtime'));
   const state = join(root, 'workflow');
   const directory = join(root, 'env', 'test');
   await mkdir(directory, { recursive: true });
+  let service, server;
+  const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
+  if (human) {
+    service = new HumanService(join(root, 'human'));
+    server = humanServer(service);
+    const path = join(root, 'human.sock');
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(path, resolve); });
+    Object.assign(env, { DCOMP_IN_HUMAN: `unix://${path}`, DCOMP_COMPONENT_NAME: 'workers' });
+  }
   await writeFile(join(directory, 'workers.json'), JSON.stringify({ version: 1, name: 'test', types: {
-    program: { command: ['python3', worker] }, coordinator: { command: ['python3', coordinator] } } }));
-  const child = spawn('python3', [executor, 'run', directory, '--root', environments.root], { stdio: ['ignore', 'pipe', 'pipe'] });
+    program: { command: ['python3', worker] }, coordinator: { command: ['python3', coordinator] },
+    ...(human && { human: { command: [process.execPath, fileURLToPath(new URL('../../asys-workers/tools/asys-human', import.meta.url))] } }),
+  } }));
+  const child = spawn('python3', [executor, 'run', directory, '--root', environments.root], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let errors = '';
   child.stderr.on('data', chunk => { errors += chunk; });
   const exited = once(child, 'exit');
-  const f = { root, state, queue: environments.queue('test'), runtime: new WorkflowRuntime({ store: new Store(state), environments }),
+  const f = { root, state, human: service, queue: environments.queue('test'), runtime: new WorkflowRuntime({ store: new Store(state), environments }),
     async start(workflow, variables = {}, id = 'run') {
       const { workflowId } = await this.runtime.loadWorkflow({ workflow });
       await this.runtime.startRun({ environment: 'test', id, workflowId, variablesJson: JSON.stringify(variables) });
@@ -72,6 +86,11 @@ async function fixture(t) {
     child.kill('SIGTERM');
     const [code] = await exited;
     assert.equal(code, 0, errors);
+    if (server) {
+      server.closeConnections();
+      await new Promise(resolve => server.close(resolve));
+      service.close();
+    }
     await rm(root, { recursive: true, force: true });
   });
   await until(async () => (await environments.list()).some(environment => environment.name === 'test'));
@@ -368,6 +387,217 @@ test('a coordinator chooses actions, which read its request as message', async t
   assert.deepEqual(run.variables.build.report, [{ built: 'a' }, { built: 'b' }]);
   const job = f.jobs().find(job => job.activityId === 'build');
   assert.deepEqual(job.metadata.actions.entries[0], { id: 'module', name: 'module', description: 'Build one module.', inputPaths: ['message.name'] });
+});
+
+async function cancellableActions(f, hold, steps, { cancel = true } = {}) {
+  await f.start(document({
+    coordinate: { choose: { coordinator: 'coordinator', actions: Object.keys(steps), input: { select: [], hold } }, next: 'done' },
+    ...steps, done: { end: 'Done' },
+  }));
+  const job = await until(() => f.jobs().find(job => job.metadata?.actions && job.status === 'submitted'));
+  assert.equal(job.metadata.actions.cancel === true, cancel);
+  return new Actions((await f.queue.paths(job.id)).directory, job.metadata.actions.entries, { cancel });
+}
+
+test('cancel_action withdraws a claimed native Human request and preserves coordinator and sibling', async t => {
+  const f = await fixture(t, { human: true }), hold = join(f.root, 'finish'), release = join(f.root, 'release');
+  const actions = await cancellableActions(f, hold, {
+    approval: { run: 'human', input: { prompt: 'Obsolete question' } },
+    work: { run: 'program', input: { wait: release, value: 'sibling result' } },
+  });
+  const approval = await actions.start('owner-question', 'approval');
+  const work = await actions.start('sibling', 'work');
+  const task = await until(() => f.human.listTasks().tasks[0]);
+  const { token } = f.human.claimTask({ id: task.id, claimant: 'owner', claimId: 'claim' });
+  const result = await actions.cancel(approval.id, { signal: AbortSignal.timeout(10000) });
+  assert.deepEqual(result, { id: approval.id, action: 'approval', status: 'cancelled' });
+  await until(() => f.human.getTask({ id: task.id }).task.status === 'cancelled');
+  assert.throws(() => f.human.completeTask({ id: task.id, token, completionId: 'late', resultJson: 'true' }), /no longer waiting/);
+  assert.ok(!['failed', 'cancelled', 'completed'].includes(f.runtime.getRun({ id: 'run' }).run.status));
+  assert.equal((await actions.list()).actions[work.id].status, 'running');
+  assert.deepEqual(await actions.cancel(approval.id), result);
+  const before = f.jobs().map(job => job.id);
+  await f.restart();
+  assert.deepEqual(await actions.wait(approval.id), result);
+  assert.deepEqual(f.jobs().map(job => job.id), before);
+  await writeFile(release, 'go');
+  assert.equal((await actions.wait(work.id)).result.value, 'sibling result');
+  await writeFile(hold, 'done');
+  await finished(f);
+});
+
+test('cancel_action replays persisted intent after engine restart before queue cancellation', async t => {
+  const f = await fixture(t), hold = join(f.root, 'finish');
+  const actions = await cancellableActions(f, hold, {
+    work: { run: 'program', input: { wait: join(f.root, 'never') } },
+  });
+  const work = await actions.start('work', 'work');
+  const job = await until(() => f.jobs().find(job => job.activityId === 'work' && job.status === 'submitted'));
+  const execution = f.runtime.active.get('run');
+  let interrupted = false;
+  execution.queue.cancel = async id => { interrupted = true; return f.queue.state(id); };
+  const pending = actions.cancel(work.id, { signal: AbortSignal.timeout(10000) });
+  pending.catch(() => {});
+  await until(() => interrupted && job.cancelRequested);
+  assert.ok(['pending', 'running'].includes((await f.queue.state(job.id)).status));
+  await f.restart();
+  assert.equal((await pending).status, 'cancelled');
+  assert.equal((await f.queue.wait(job.id)).status, 'cancelled');
+  assert.equal(f.jobs().filter(entry => entry.activityId === 'work').length, 1);
+  assert.equal((await actions.cancel(work.id)).status, 'cancelled');
+  await writeFile(hold, 'done');
+  await finished(f);
+});
+
+test('cancel_action preserves a real queue completion that wins the cancellation race', async t => {
+  const f = await fixture(t), hold = join(f.root, 'finish'), release = join(f.root, 'release');
+  const actions = await cancellableActions(f, hold, {
+    work: { run: 'program', input: { wait: release, answer: 'actual result' } },
+  });
+  const work = await actions.start('work', 'work');
+  const job = await until(() => f.jobs().find(job => job.activityId === 'work' && job.status === 'submitted'));
+  const execution = f.runtime.active.get('run'), cancel = execution.queue.cancel.bind(execution.queue);
+  let raced = false;
+  execution.queue.cancel = async id => {
+    if (id === job.id) {
+      raced = true;
+      await writeFile(release, 'go');
+      assert.equal((await f.queue.wait(id)).status, 'done');
+    }
+    return cancel(id);
+  };
+  const result = await actions.cancel(work.id, { signal: AbortSignal.timeout(10000) });
+  assert.equal(raced, true);
+  assert.equal(result.status, 'completed');
+  assert.equal(result.result.answer, 'actual result');
+  assert.deepEqual(await actions.cancel(work.id), result);
+  await writeFile(hold, 'done');
+  await finished(f);
+});
+
+test('cancel_action stops a nested wait without starting its later job', async t => {
+  const f = await fixture(t), hold = join(f.root, 'finish');
+  const actions = await cancellableActions(f, hold, {
+    group: { group: { start: 'waiting', steps: {
+      waiting: { wait: 'owner-message', next: 'after' }, after: { run: 'program', input: { unexpected: true } },
+    } } },
+  });
+  const group = await actions.start('group', 'group');
+  await until(() => f.runtime.getEvents({ runId: 'run', limit: 1000 }).events.some(event => event.type === 'step.waiting'));
+  assert.equal((await actions.cancel(group.id, { signal: AbortSignal.timeout(10000) })).status, 'cancelled');
+  assert.equal(f.jobs().length, 1);
+  await writeFile(hold, 'done');
+  await finished(f);
+});
+
+test('cancel_action recovers persisted cancellation of a nested message wait', async t => {
+  const f = await fixture(t), hold = join(f.root, 'finish');
+  const actions = await cancellableActions(f, hold, {
+    group: { group: { start: 'waiting', steps: {
+      waiting: { wait: 'owner-message', next: 'after' }, after: { run: 'program', input: { unexpected: true } },
+    } } },
+  });
+  const group = await actions.start('group', 'group');
+  await until(() => f.runtime.getEvents({ runId: 'run', limit: 1000 }).events.some(event => event.type === 'step.waiting'));
+  const execution = f.runtime.active.get('run');
+  let interrupted = false;
+  execution.cancelActionFrame = async frame => {
+    // Stop after the intent is durable, before the existing wait is aborted.
+    frame.cancelRequested = true;
+    await execution.checkpoint();
+    interrupted = true;
+  };
+  const pending = actions.cancel(group.id, { signal: AbortSignal.timeout(3000) });
+  pending.catch(() => {});
+  await until(() => interrupted);
+  const jobs = f.jobs().map(job => job.id);
+  try {
+    await f.restart();
+    assert.equal((await pending).status, 'cancelled');
+    assert.deepEqual(f.jobs().map(job => job.id), jobs);
+    assert.deepEqual(await actions.cancel(group.id), { id: group.id, action: 'group', status: 'cancelled' });
+    await writeFile(hold, 'done');
+    await finished(f);
+  } finally {
+    // A regression must also release its stuck waiter so fixture shutdown can finish.
+    if (f.runtime.active.get('run')?.waiters.get('owner-message')?.length) {
+      await f.runtime.sendMessage({ runId: 'run', target: 'owner-message', id: 'cleanup', payloadJson: 'null' });
+    }
+  }
+});
+
+test('cancel_action during workspace preparation does not publish a new job', async t => {
+  const f = await fixture(t), hold = join(f.root, 'finish');
+  const actions = await cancellableActions(f, hold, {
+    work: { run: 'program', workspace: join(f.root, 'workspace'), input: { unexpected: true } },
+  });
+  const execution = f.runtime.active.get('run'), directory = execution.git.directory.bind(execution.git);
+  let preparing = false, release;
+  const preparation = new Promise(resolve => { release = resolve; });
+  execution.git.directory = async path => {
+    const result = await directory(path);
+    preparing = true;
+    await preparation;
+    return result;
+  };
+  try {
+    const work = await actions.start('work', 'work');
+    await until(() => preparing);
+    const pending = actions.cancel(work.id, { signal: AbortSignal.timeout(10000) });
+    pending.catch(() => {});
+    await until(() => Object.values(execution.state.frames).some(frame => frame.cursor === 'work' && frame.cancelRequested));
+    release();
+    assert.equal((await pending).status, 'cancelled');
+    assert.equal(f.jobs().length, 1);
+    await writeFile(hold, 'done');
+    await finished(f);
+  } finally {
+    release();
+  }
+});
+
+for (const oldMetadata of [false, true]) test(`cancel_action accepts inherited action IDs after cancelled-run resume replaces the coordinator job (old metadata: ${oldMetadata})`, async t => {
+  const f = await fixture(t), hold = join(f.root, 'finish');
+  const queue = f.runtime.environments.queue.bind(f.runtime.environments);
+  if (oldMetadata) f.runtime.environments.queue = name => {
+    const value = queue(name), submit = value.submit.bind(value);
+    value.submit = (type, id, options) => {
+      // Simulate the old native engine before its immutable job publication.
+      if (options.metadata?.actions) delete options.metadata.actions.cancel;
+      return submit(type, id, options);
+    };
+    return value;
+  };
+  const actions = await cancellableActions(f, hold, {
+    work: { run: 'program', input: { wait: join(f.root, 'never') } },
+  }, { cancel: !oldMetadata });
+  f.runtime.environments.queue = queue;
+  const work = await actions.start('inherited-work', 'work');
+  const originalWork = await until(() => f.jobs().find(job => job.activityId === 'work' && job.status === 'submitted'));
+  const originalCoordinator = f.jobs().find(job => job.metadata?.actions);
+  const originalRequest = await readFile(join(f.queue.directory(originalCoordinator.id), 'request.json'), 'utf8');
+  await f.runtime.cancelRun({ id: 'run' });
+  await Promise.all([originalWork, originalCoordinator].map(job => f.queue.wait(job.id)));
+  await f.runtime.resumeRun({ id: 'run' });
+  const coordinator = await until(() => f.jobs().find(job => job.metadata?.actions
+    && job.id !== originalCoordinator.id && job.status === 'submitted'));
+  const directory = (await f.queue.paths(coordinator.id)).directory;
+  assert.equal((await f.queue.request(coordinator.id)).metadata.actions.cancel, true);
+  assert.ok(workflowResources(directory, join(f.queue.directory(coordinator.id), 'request.json'))
+    .tools.some(tool => tool.name === 'cancel_action'));
+  assert.equal(await readFile(join(f.queue.directory(originalCoordinator.id), 'request.json'), 'utf8'), originalRequest);
+  const inherited = new Actions(directory, coordinator.metadata.actions.entries, { cancel: true });
+  await until(async () => (await inherited.list()).actions[work.id]?.status === 'running');
+  await assert.rejects(readFile(join(directory, 'actions/requests', `${work.id}.json`)), { code: 'ENOENT' });
+  const replacement = await until(() => f.jobs().find(job => job.activityId === 'work' && job.status === 'submitted'));
+  assert.notEqual(replacement.id, originalWork.id);
+  const result = await inherited.cancel(work.id, { signal: AbortSignal.timeout(10000) });
+  assert.deepEqual(result, { id: work.id, action: 'work', status: 'cancelled' });
+  assert.equal((await f.queue.wait(replacement.id)).status, 'cancelled');
+  assert.deepEqual(await inherited.cancel(work.id), result);
+  assert.ok(!['failed', 'cancelled', 'completed'].includes(f.runtime.getRun({ id: 'run' }).run.status));
+  await writeFile(hold, 'done');
+  await finished(f);
 });
 
 test('grouped actions reject encoded input, let the coordinator retry, and preserve the exact assignment', async t => {

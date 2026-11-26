@@ -138,3 +138,14 @@ test('workflow metadata is optional and malformed extension bindings fail before
   await writeFile(join(directory,'request.json'),JSON.stringify({metadata:{extensions:['relative.mjs']}}));
   assert.throws(() => workflowResources(directory),/absolute paths/);
 });
+
+test('only workflow metadata that supports cancellation advertises cancel_action', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'asys-workflow-cancel-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const cancel of [false, true]) {
+    await writeFile(join(directory, 'request.json'), JSON.stringify({ metadata: {
+      actions: { version: 1, entries: [{ id: 'approval' }], cancel },
+    } }));
+    assert.equal(workflowResources(directory).tools.some(tool => tool.name === 'cancel_action'), cancel);
+  }
+});
