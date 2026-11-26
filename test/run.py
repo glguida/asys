@@ -107,6 +107,50 @@ class RunTests(unittest.TestCase):
             launcher.execute()
         return json.loads(output.getvalue())
 
+    def test_observer_ignores_jobs_until_queue_publication(self):
+        from asys_runtime.queue import Queue
+        directory = self.root / 'observed-run'
+        queue = Queue(directory / 'runtime/environments/testing')
+        execution = self.root / 'execution'
+        execution.mkdir()
+        observer = Runs(self.root)
+        inspected = []
+
+        def before_publication(path):
+            if path.name.startswith('.submit-'):
+                inspected.append(path)
+                self.assertEqual(observer.jobs(directory), [])
+
+        with patch('asys_runtime.queue.sync_directory', side_effect=before_publication):
+            queue.submit('writer', 'published', directory=execution, workspace=self.workspace)
+        self.assertEqual(len(inspected), 1)
+        jobs = observer.jobs(directory)
+        self.assertEqual([job['id'] for job in jobs], ['published'])
+        self.assertEqual(jobs[0]['directory'], str(execution))
+
+    def test_observer_does_not_read_a_staging_directory_during_rename(self):
+        directory = self.root / 'observed-run'
+        jobs = directory / 'runtime/environments/testing/jobs'
+        staging = jobs / '.submit-race'
+        staging.mkdir(parents=True)
+        published = jobs / 'published'
+        (staging / 'state.json').write_text(json.dumps({'id': 'published', 'status': 'pending'}))
+        (staging / 'request.json').write_text(json.dumps({
+            'directory': '../../../execution', 'workspace': '../../../workspace'}))
+        observer = Runs(self.root)
+        read = observer.files.read
+
+        def publish_after_state(path, fields=None):
+            value = read(path, fields)
+            if path == staging / 'state.json':
+                staging.rename(published)
+            return value
+
+        with patch.object(observer.files, 'read', side_effect=publish_after_state):
+            self.assertEqual(observer.jobs(directory), [])
+        staging.rename(published)
+        self.assertEqual([job['id'] for job in observer.jobs(directory)], ['published'])
+
     def test_program_uses_actual_workspace_and_is_visible_in_standard_status(self):
         launcher = self.launcher()
         result = self.execute(launcher)

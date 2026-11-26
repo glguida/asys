@@ -144,6 +144,10 @@ class Runs:
         jobs = []
         for root in roots:
             for path in root.glob("*/state.json"):
+                # Queue publication renames hidden staging directories atomically.
+                # They are not jobs yet and may disappear between these reads.
+                if path.parent.name.startswith("."):
+                    continue
                 state = self.files.read(path, ["id", "type", "status", "submitted_at", "started_at", "finished_at", "error", "exit_code"])
                 request = self.files.read(path.parent / "request.json", ["metadata", "type", "directory", "workspace"])
                 metadata = request.get("metadata", {})

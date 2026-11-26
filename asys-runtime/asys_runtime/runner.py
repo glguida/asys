@@ -39,13 +39,17 @@ def run_job(root, job_id, lease, parent):
     state = queue.state(job_id)
     process = None
     stopping = False
+    # This descriptor retains its number from the supervisor. A busy host can
+    # pass one above FD_SETSIZE, which select() cannot monitor even on its own.
+    parent_events = select.poll()
+    parent_events.register(parent, select.POLLIN | select.POLLHUP | select.POLLERR)
 
     def stop(*_):
         nonlocal stopping
         stopping = True
 
     def parent_gone():
-        return bool(select.select([parent], [], [], 0)[0]) and not os.read(parent, 1)
+        return bool(parent_events.poll(0)) and not os.read(parent, 1)
 
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGTERM, stop)
