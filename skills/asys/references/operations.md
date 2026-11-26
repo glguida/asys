@@ -198,8 +198,11 @@ of its owned components.
 If cleanup is incomplete, inspect saved diagnostics and the selected dcomp
 system. Shared inference and unrelated components belong to their own owners.
 
-If a failed or `recovery-required` launcher's complete set of saved components is still healthy,
+If a launcher has exited and its complete saved component set is still healthy,
 `asys-run --resume RUN` reattaches to that execution without restarting jobs.
+This also handles an abruptly terminated launcher whose record still says
+`running`. The existing launcher lock must be free. Missing components in such
+a run are an error; resume does not start a replacement execution.
 Reattachment sends a read-only engine status query and requires an active workflow
 or a terminal result, not just a healthy heartbeat. If an engine was manually
 restarted in await-resume mode, explicit `--resume` requests checkpoint recovery

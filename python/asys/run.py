@@ -38,7 +38,7 @@ def arguments(argv):
     parser.add_argument('request', nargs='?', metavar='REQUEST')
     parser.add_argument('--input', metavar='FILE', help='read the Markdown request from a file; - reads stdin')
     maintenance = parser.add_mutually_exclusive_group()
-    maintenance.add_argument('--resume', metavar='RUN', help='resume a failed, cancelled or recovery-required workflow using its saved state')
+    maintenance.add_argument('--resume', metavar='RUN', help='reattach an abandoned launcher or resume a stopped workflow using its saved state')
     maintenance.add_argument('--upgrade', metavar='RUN', help='drain a workflow, rebuild its environment and recover on the installed images')
     parser.add_argument('--definitions', type=Path, metavar='DIRECTORY', help='project worker package (default: workflow directory or workspace)')
     parser.add_argument('--model', metavar='MODEL', help='override a named worker model for this run')

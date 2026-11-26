@@ -188,8 +188,8 @@ class Launcher(EnvironmentHost):
         if pending_upgrade(directory):
             raise LaunchError(f'This run has an unfinished upgrade; continue with asys-run --upgrade {self.args.run}')
         record = read_object(directory / "run.json")
-        if record.get("status") not in {"failed", "cancelled", "recovery-required"}:
-            raise LaunchError(f"Cannot resume a {record.get('status', 'unknown')} run; select a failed, cancelled or recovery-required run")
+        if record.get("status") not in {"running", "failed", "cancelled", "recovery-required"}:
+            raise LaunchError(f"Cannot resume a {record.get('status', 'unknown')} run; select a running, failed, cancelled or recovery-required run")
         if not (directory / "workflow/workflow.sqlite").is_file():
             raise LaunchError("This run has no saved BPMN execution state")
         if not (directory / "environment/component.dcomp").is_file():
@@ -249,6 +249,8 @@ class Launcher(EnvironmentHost):
             self.reattaching = True
             self.say(f"Reattaching to live run {self.id} without restarting its jobs")
             return
+        if record.get("status") == "running":
+            raise LaunchError("Previous running components are missing; restore them before reattaching")
         engine_id = self.engine_image()
         self.say(f"Resuming run {self.id}\nState: {directory}")
         self.refresh_environment()

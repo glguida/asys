@@ -1,5 +1,6 @@
 """Bounded health recovery must preserve running work and target only its engine."""
 import contextlib
+import fcntl
 import io
 import json
 from pathlib import Path
@@ -313,13 +314,13 @@ class HealthRecovery(unittest.TestCase):
             host.close()
             cleanup.assert_called_once()
 
-    def prepare_reattachment(self, *, human=False):
+    def prepare_reattachment(self, *, human=False, status='recovery-required'):
         from asys.run import arguments
         host, components = self.launcher()
         if human:
             host.names['human'] = 'private-human'
             components['private-human'] = {'status': {'status': 'running', 'health': 'healthy'}}
-        host.record.update(status='recovery-required', components=host.names, system='test', dcomp=host.dcomp,
+        host.record.update(status=status, components=host.names, system='test', dcomp=host.dcomp,
                            links={}, engine_await_resume=True)
         (host.directory / 'environment').mkdir()
         (host.directory / 'environment/component.dcomp').write_text('docker saved-workers\n')
@@ -331,10 +332,13 @@ class HealthRecovery(unittest.TestCase):
 
     def test_reattach_probes_execution_and_recovers_inactive_checkpoint_without_resume(self):
         from asys_runtime.channel import Writer
-        for active in [True, False]:
-            with self.subTest(active=active), tempfile.TemporaryDirectory(dir=self.directory) as directory:
+        for status, active in [('recovery-required', True), ('recovery-required', False),
+                               ('running', True), ('running', False)]:
+            with self.subTest(status=status, active=active), tempfile.TemporaryDirectory(dir=self.directory) as directory:
                 previous, self.directory = self.directory, Path(directory)
-                attached, document = self.prepare_reattachment()
+                attached, document = self.prepare_reattachment(status=status)
+                job_state = (self.directory / 'job-state.json').read_bytes()
+                checkpoint = (self.directory / 'workflow/workflow.sqlite').read_bytes()
                 sent, original = [], Writer.send
                 output = Writer(self.directory / 'runtime/channels/workflow/out')
                 def send(writer, kind, data):
@@ -352,10 +356,72 @@ class HealthRecovery(unittest.TestCase):
                     self.assertEqual(sent, ['status'] if active else ['status', 'recover'])
                     self.assertTrue(attached.reattaching)
                     start.assert_not_called()
-                    self.assertEqual(json.loads((self.directory / 'job-state.json').read_text())['id'], 'existing-job')
+                    self.assertEqual((self.directory / 'job-state.json').read_bytes(), job_state)
+                    self.assertEqual((self.directory / 'workflow/workflow.sqlite').read_bytes(), checkpoint)
                     self.assertEqual(workflow.Reader(output.directory).cursor, 0, 'probe must not consume run events')
                 finally:
                     attached.owned = []
+                    attached.close()
+                    self.directory = previous
+
+    def test_running_reattach_rejects_active_launcher_before_inspecting_components(self):
+        attached, _ = self.prepare_reattachment(status='running')
+        saved = (self.directory / 'run.json').read_bytes()
+        with (self.directory / 'launcher.lock').open('a+b') as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch.object(workflow, 'Launcher', return_value=attached), \
+                    patch.object(attached, 'document') as document, \
+                    patch.object(attached, 'reattach_request') as probe, \
+                    patch.object(attached, 'start_components') as start, \
+                    patch.object(attached, 'execute') as execute, \
+                    patch.object(attached, 'command') as command:
+                self.assertEqual(workflow.run(attached.args), 1)
+            document.assert_not_called()
+            probe.assert_not_called()
+            start.assert_not_called()
+            execute.assert_not_called()
+            command.assert_not_called()
+        self.assertEqual(attached.owned, [])
+        self.assertFalse(attached.save_record)
+        self.assertEqual((self.directory / 'run.json').read_bytes(), saved)
+        attached.say.assert_called_once_with('error: This run already has an active launcher')
+
+    def test_running_reattach_requires_complete_healthy_existing_components(self):
+        for failure in ['empty', 'partial', 'unhealthy', 'starting']:
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory(dir=self.directory) as directory:
+                previous, self.directory = self.directory, Path(directory)
+                attached, document = self.prepare_reattachment(status='running')
+                saved = (self.directory / 'run.json').read_bytes()
+                if failure == 'empty':
+                    document['components'] = [item for item in document['components'] if item['name'] == 'unrelated']
+                elif failure == 'partial':
+                    document['components'] = [item for item in document['components'] if item['name'] != 'engine']
+                else:
+                    engine = next(item for item in document['components'] if item['name'] == 'engine')
+                    engine['status']['health'] = failure
+                try:
+                    with patch.object(workflow, 'Launcher', return_value=attached), \
+                            patch.object(attached, 'document', return_value=document), \
+                            patch.object(attached, 'reattach_request') as probe, \
+                            patch.object(attached, 'engine_image') as image, \
+                            patch.object(attached, 'refresh_environment') as refresh, \
+                            patch.object(attached, 'start_components') as start, \
+                            patch.object(attached, 'execute') as execute, \
+                            patch.object(attached, 'command') as command:
+                        self.assertEqual(workflow.run(attached.args), 1)
+                    probe.assert_not_called()
+                    image.assert_not_called()
+                    refresh.assert_not_called()
+                    start.assert_not_called()
+                    execute.assert_not_called()
+                    command.assert_not_called()
+                    self.assertEqual(attached.owned, [])
+                    self.assertFalse(attached.save_record)
+                    self.assertEqual((self.directory / 'run.json').read_bytes(), saved)
+                    if failure == 'partial':
+                        attached.say.assert_called_once_with(
+                            'error: Some previous run components are missing; finish their cleanup before resuming')
+                finally:
                     attached.close()
                     self.directory = previous
 
