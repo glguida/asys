@@ -12,7 +12,7 @@ import tempfile
 import time
 import uuid
 
-from asys.lifecycle import ComponentHost, LaunchError, Interrupted
+from asys.lifecycle import ComponentHost, LaunchError, Interrupted, CommandTimeout
 from asys.state import state_root
 from asys.options import ROOT_HELP, dcomp_options
 from asys.human_service import SharedHumanService, ensure_human, human_image
@@ -65,6 +65,7 @@ class Launcher(ComponentHost):
         self.control = None
         self.lease = None
         self.persistent = False
+        self.status_delayed = False
 
     def say(self, message):
         if self.interaction:
@@ -77,8 +78,8 @@ class Launcher(ComponentHost):
         if self.interaction and self.interaction.stopping.is_set():
             raise Quit()
 
-    def view(self):
-        value = self.document("view", "--json", self.args.system)
+    def view(self, *, timeout=120):
+        value = self.document("view", "--json", self.args.system, timeout=timeout)
         self.topology = value
         return value
 
@@ -319,7 +320,19 @@ class Launcher(ComponentHost):
         if cleanup or time.monotonic() < self.next_discovery:
             return
         self.next_discovery = time.monotonic() + 2
-        document = self.view()
+        # A shared lifecycle operation can delay status reads without stopping
+        # this service. Keep handling requests and retry the observation.
+        try:
+            document = self.view(timeout=5)
+        except CommandTimeout as error:
+            self.next_discovery = time.monotonic() + 2
+            if not self.status_delayed:
+                self.say(f"Human component status temporarily unavailable; monitoring will retry: {error}")
+            self.status_delayed = True
+            return
+        if self.status_delayed:
+            self.say("Human component status monitoring recovered")
+            self.status_delayed = False
         if document.get("operation"):
             return  # Another host tool is completing a lifecycle transaction.
         self.check_component(document)

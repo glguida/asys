@@ -17,10 +17,57 @@ from asys.human_service import SharedHumanService
 from asys_human.presentation import request_document
 from asys_human.prompt import FormPrompt, Quit
 from asys_runtime.channel import Reader, Writer, direction_root
-from asys.lifecycle import LaunchError
+from asys.lifecycle import LaunchError, CommandTimeout
 
 
 class HostTests(unittest.TestCase):
+    def test_received_reply_survives_acknowledgment_crossing_deadline(self):
+        for delayed_operation in ('advance', 'prune'):
+            with self.subTest(delayed_operation=delayed_operation), tempfile.TemporaryDirectory() as directory:
+                channel = Channel(directory, 'alice')
+                requests = Reader(direction_root(directory, 'human', 'in'))
+                responses = Writer(direction_root(directory, 'human', 'out'))
+                now = [0.0]
+                result = {'tasks': [{'id': 'review', 'status': 'pending'}]}
+                acknowledge = getattr(channel.output, delayed_operation)
+
+                def poll():
+                    request, = requests.read()
+                    self.assertEqual(request['data']['method'], 'ListTasks')
+                    responses.send('result', {'request': request['sequence'], 'result': result})
+
+                def delayed_acknowledgment(*args):
+                    self.assertIsNotNone(channel.reply, 'The response arrived before acknowledgment began')
+                    self.assertLess(now[0], 30)
+                    acknowledge(*args)
+                    now[0] = 31.0
+
+                with patch('asys_human.channel.time.monotonic', side_effect=lambda: now[0]), \
+                        patch('asys_human.channel.time.sleep'), \
+                        patch.object(channel.output, delayed_operation, side_effect=delayed_acknowledgment):
+                    self.assertEqual(channel.call('', 'ListTasks', {'status': 'pending'}, poll), result)
+                self.assertEqual(channel.output.cursor, 1)
+                self.assertEqual(channel.input.last(), 1, 'A received response must not cause another request')
+                self.assertIsNone(channel.waiting)
+                self.assertIsNone(channel.reply)
+
+    def test_missing_reply_still_times_out(self):
+        with tempfile.TemporaryDirectory() as directory:
+            channel = Channel(directory, 'alice')
+            now = [0.0]
+
+            def poll():
+                now[0] = 31.0
+
+            with patch('asys_human.channel.time.monotonic', side_effect=lambda: now[0]), \
+                    patch('asys_human.channel.time.sleep'), self.assertRaises(RPCError) as raised:
+                channel.call('', 'ListTasks', {'status': 'pending'}, poll)
+            self.assertEqual(raised.exception.code, 'DeadlineExceeded')
+            self.assertIn('ListTasks', str(raised.exception))
+            self.assertEqual(channel.input.last(), 1)
+            self.assertIsNone(channel.waiting)
+            self.assertIsNone(channel.reply)
+
     def test_context_is_presented_without_terminal_controls(self):
         output = io.StringIO()
         description = request_document("alpha.human", {"id": "review", "inputJson": json.dumps({"title": "Review", "prompt": "Question\x1b[2J?",
@@ -93,6 +140,92 @@ class HostTests(unittest.TestCase):
                                      ("ReleaseTask", {"id": "review", "token": "recovered"}, True)])
             self.assertEqual(commands[-1][-3:], ["rm-component", "asys", "human-interface-test"])
             self.assertFalse(launcher.owned)
+
+
+class StatusMonitoringTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='human-status-')
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.host = Launcher(arguments(['--private', '--name', 'run-human']))
+        self.host.directory = self.directory
+        self.host.name = 'run-human'
+        self.host.owned = ['run-human']
+        self.host.channel = Channel(self.directory / 'runtime', 'alice')
+        self.host.active = {'worker': 'writer', 'id': 'current', 'token': 'held'}
+        self.healthy = {'components': [{'name': 'run-human',
+                                       'status': {'status': 'running', 'health': 'healthy'}}]}
+        self.now = 0
+        clock = patch('asys_human.launcher.time.monotonic', side_effect=lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def test_status_timeouts_keep_claim_and_receive_requests_then_recover(self):
+        output = Writer(direction_root(self.directory / 'runtime', 'human', 'out'))
+        active = self.host.active.copy()
+        with patch.object(self.host, 'document', side_effect=[CommandTimeout('busy'), CommandTimeout('busy'), self.healthy]) as document, \
+                patch.object(self.host, 'say') as say:
+            for step in range(2):
+                self.now = step * 2
+                output.send('attention', {'worker': 'peer', 'task': {'id': str(step), 'status': 'pending',
+                            'inputJson': '{"prompt":"Review?"}'}})
+                self.host.tick()
+                self.assertEqual(self.host.active, active)
+                self.assertEqual(self.host.owned, ['run-human'])
+                self.assertIn(('peer', str(step)), self.host.channel.queue)
+            self.assertEqual(say.call_count, 1, 'Repeated timeouts should not flood the terminal')
+            self.now = 3
+            self.host.tick()
+            self.assertEqual(document.call_count, 2, 'Discovery retains its normal retry interval')
+            self.now = 4
+            self.host.tick()
+            self.assertEqual(self.host.topology, self.healthy)
+            self.assertEqual(self.host.active, active)
+            self.assertEqual(len(self.host.channel.queue), 2)
+            self.assertEqual(say.call_count, 2)
+            self.assertIn('recovered', say.call_args.args[0])
+            for call in document.call_args_list:
+                self.assertEqual(call.kwargs['timeout'], 5)
+
+    def test_status_timeout_does_not_hide_confirmed_component_failure(self):
+        for components in [[], [{'name': 'run-human', 'status': {'status': 'exited', 'exit_code': 1}}],
+                           [{'name': 'run-human', 'status': {'status': 'running', 'health': 'unhealthy'}}]]:
+            with self.subTest(components=components), patch.object(self.host, 'say'), \
+                    patch.object(self.host, 'document', side_effect=[CommandTimeout('busy'), {'components': components}]):
+                self.host.next_discovery = 0
+                self.now = 0
+                self.host.tick()
+                self.now = 2
+                with self.assertRaises(LaunchError):
+                    self.host.tick()
+
+    def test_non_timeout_status_errors_remain_fatal(self):
+        with patch.object(self.host, 'document', side_effect=LaunchError('invalid status')):
+            with self.assertRaisesRegex(LaunchError, 'invalid status'):
+                self.host.tick()
+
+    def test_slow_timeout_leaves_time_to_process_channel_events_before_retry(self):
+        def timeout(*args, **kwargs):
+            self.now += kwargs['timeout']
+            raise CommandTimeout('busy')
+
+        with patch.object(self.host, 'document', side_effect=timeout) as document, patch.object(self.host, 'say'):
+            self.host.tick()
+            self.assertEqual(self.now, 5)
+            output = Writer(direction_root(self.directory / 'runtime', 'human', 'out'))
+            output.send('attention', {'worker': 'peer', 'task': {'id': 'new', 'status': 'pending',
+                        'inputJson': '{"prompt":"Review?"}'}})
+            self.host.tick()
+            self.assertIn(('peer', 'new'), self.host.channel.queue)
+            self.assertEqual(document.call_count, 1)
+            self.now = 7
+            self.host.tick()
+            self.assertEqual(document.call_count, 2)
+
+    def test_startup_status_timeout_is_not_ignored(self):
+        with patch.object(self.host, 'document', side_effect=CommandTimeout('startup timed out')):
+            with self.assertRaises(CommandTimeout):
+                self.host.view()
 
 
 class PrivateRecoveryTests(unittest.TestCase):

@@ -69,7 +69,7 @@ class Channel:
                 while self.reply is None:
                     poll()
                     self.pump()
-                    if time.monotonic() >= deadline:
+                    if self.reply is None and time.monotonic() >= deadline:
                         raise RPCError("DeadlineExceeded", f"Timed out waiting for {worker} {method}")
                     time.sleep(0.05)
                 event = self.reply
