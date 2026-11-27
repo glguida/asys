@@ -33,6 +33,71 @@ class LifecycleTest(unittest.TestCase):
         self.assertIn("diagnostic", str(failure.exception))
         self.assertIn("output", (self.host.directory / "commands.log").read_text())
 
+    def test_nested_signals_and_signals_inside_event_wait_locks_finish_cleanup(self):
+        # Subprocesses make a deadlock a bounded test failure. The trace injects
+        # a second SIGINT exactly inside the first handler's token update; on
+        # an ordinary Event this is inside the held condition lock.
+        script = r'''
+import json, linecache, os, signal, sys, tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+sys.path[:0] = [str(Path(sys.argv[1]) / 'python'), str(Path(sys.argv[1]) / 'asys-runtime')]
+from asys import workflow, single_job
+kind, scenario = sys.argv[2:]
+with tempfile.TemporaryDirectory(prefix='asys-interrupt-') as root:
+    args = SimpleNamespace(command='run', system='test', root=Path(root))
+    host = workflow.Launcher(args) if kind == 'workflow' else single_job.SingleJob(args)
+    host.id = 'test'
+    host.directory = Path(root)
+    host.record = {'id': 'test', 'status': 'running'}
+    host.setup = lambda: None
+    host.say = lambda message: None
+    host.cleanup_components = Mock(return_value=True)
+    def execute():
+        if scenario == 'locked':
+            with host.interrupted._cond:
+                os.kill(os.getpid(), signal.SIGINT)
+        else:
+            injected = False
+            def trace(frame, event, arg):
+                nonlocal injected
+                if not injected and event == 'line' and frame.f_locals.get('self') is host.interrupted:
+                    safe_update = frame.f_code.co_name == 'set_from_signal'
+                    unsafe_update = (frame.f_code.co_name == 'set' and
+                        linecache.getline(frame.f_code.co_filename, frame.f_lineno).strip() == 'self._flag = True')
+                    if safe_update or unsafe_update:
+                        injected = True
+                        os.kill(os.getpid(), signal.SIGINT)
+                return trace
+            sys.settrace(trace)
+            try:
+                os.kill(os.getpid(), signal.SIGINT)
+            finally:
+                sys.settrace(None)
+            assert injected
+        assert host.interrupted.is_set()
+        assert host.interrupted.wait(0)
+        host.check_interrupt()
+        raise AssertionError('interruption was lost')
+    host.execute = execute
+    if kind == 'workflow':
+        with patch.object(workflow, 'Launcher', return_value=host):
+            code = workflow.run(args)
+    else:
+        code = single_job.run(host)
+    assert code == 130, code
+    host.cleanup_components.assert_called_once()
+    saved = json.loads((Path(root) / 'run.json').read_text())
+    assert saved['status'] == 'cancelled' and saved['components_removed'], saved
+'''
+        for kind in ['workflow', 'worker']:
+            for scenario in ['nested', 'locked']:
+                with self.subTest(kind=kind, scenario=scenario):
+                    result = subprocess.run([sys.executable, '-c', script, str(ROOT), kind, scenario],
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_timeout_stops_helpers_even_after_their_parent_exits(self):
         heartbeat = self.host.directory / "heartbeat"
         helper = f"import time\nfrom pathlib import Path\np = Path({str(heartbeat)!r})\nwhile True:\n with p.open('a') as f: f.write('tick\\n')\n time.sleep(.02)"

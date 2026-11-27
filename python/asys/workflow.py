@@ -559,7 +559,7 @@ class Launcher(EnvironmentHost):
 def run(args):
     launcher = Launcher(args)
     def interrupt(*_):
-        launcher.interrupted.set()
+        launcher.interrupted.set_from_signal()
         # Before resources exist, interrupt blocking stdin immediately. Once
         # setup starts, cancellable commands observe the event and unwind.
         if launcher.directory is None:

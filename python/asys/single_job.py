@@ -70,7 +70,7 @@ class SingleJob(EnvironmentHost):
 
 
 def run(launcher):
-    previous = {sig: signal.signal(sig, lambda *_: launcher.interrupted.set()) for sig in (signal.SIGINT, signal.SIGTERM)}
+    previous = {sig: signal.signal(sig, lambda *_: launcher.interrupted.set_from_signal()) for sig in (signal.SIGINT, signal.SIGTERM)}
     code = 0
     try:
         launcher.setup()

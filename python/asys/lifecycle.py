@@ -25,6 +25,34 @@ class Interrupted(Exception):
     pass
 
 
+class InterruptEvent(threading.Event):
+    """Thread notifications plus a lock-free flag for Python signal handlers.
+
+    Host loops use bounded waits, so signals need only become visible at the
+    next poll. Event.set() cannot run in a signal handler: another handler or
+    an interrupted Event.wait() may already hold its non-reentrant lock.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._signal_pending = False
+
+    def set_from_signal(self):
+        self._signal_pending = True
+
+    def is_set(self):
+        return self._signal_pending or super().is_set()
+
+    def wait(self, timeout=None):
+        if not self.is_set():
+            super().wait(timeout)
+        return self.is_set()
+
+    def clear(self):
+        self._signal_pending = False
+        super().clear()
+
+
 class ComponentHost:
     # Use the existing command deadline for the whole cleanup operation.
     CLEANUP_TIMEOUT = 120
@@ -33,7 +61,7 @@ class ComponentHost:
         self.args = args
         self.directory = None
         self.owned = []
-        self.interrupted = threading.Event()
+        self.interrupted = InterruptEvent()
         # Freeze effective connection settings, including environment defaults.
         # Saved runs and services must keep addressing the same installation
         # after the invoking shell selects another setup.
