@@ -28,6 +28,10 @@ WORLD = 'sha256:' + '4' * 64
 
 
 class Host:
+    notify = Launcher.notify
+    close_notifications = Launcher.close_notifications
+    _close = Launcher._close
+
     def __init__(self, root, components):
         self.args = SimpleNamespace(root=root, run='saved-run', command='upgrade', human=False)
         self.directory = root / 'runs/saved-run'
@@ -36,6 +40,7 @@ class Host:
         self.lease = None
         self.owned = []
         self.human = None
+        self.notify_fd = None
         self.save_record = self.upgrade_in_progress = self.upgrade_handover = self.preserve_components = False
         self.interrupted = threading.Event()
         self.commands = []

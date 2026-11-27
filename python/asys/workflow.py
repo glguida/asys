@@ -64,6 +64,26 @@ class Launcher(EnvironmentHost):
         self.human = None
         self.console_errors = []
         self.reattach_result = None
+        self.notify_fd = getattr(args, 'notify_fd', None)
+        if self.notify_fd is not None:
+            os.set_inheritable(self.notify_fd, False)
+
+    def close_notifications(self):
+        if self.notify_fd is not None:
+            descriptor, self.notify_fd = self.notify_fd, None
+            os.close(descriptor)
+
+    def notify(self, event):
+        if self.notify_fd is None:
+            return
+        message = (json.dumps({'version': 1, 'event': event, 'id': self.id}) + '\n').encode('utf-8')
+        try:
+            while message:
+                message = message[os.write(self.notify_fd, message):]
+        except OSError as error:
+            raise LaunchError(f'Could not send startup {event} notification: {error}') from error
+        if event == 'ready':
+            self.close_notifications()
 
     def say(self, message):
         if self.directory is not None:
@@ -153,6 +173,7 @@ class Launcher(EnvironmentHost):
                    for _, step in flow._all_steps(file['data']['steps']) if isinstance(step, dict)):
                 self.prepare_git_workspaces()
         self.snapshot()
+        self.notify('run')
         self.say(f"Run {self.id}\nState: {self.directory}")
         self.prepare_environment(environment, args.link, human_target=self.human_target())
         engine_id = self.engine_image()
@@ -203,6 +224,7 @@ class Launcher(EnvironmentHost):
         self.channel = directory / "runtime/channels" / CHANNEL
         if not isinstance(record.get("links"), dict):
             raise LaunchError("This run has no saved environment connections")
+        self.notify('run')
         existing = self.document("view", "--json", self.args.system)
         if existing.get("operation"):
             raise LaunchError("A dcomp operation is still present; finish it before resuming")
@@ -248,6 +270,8 @@ class Launcher(EnvironmentHost):
             self.preserve_components = False
             self.reattaching = True
             self.say(f"Reattaching to live run {self.id} without restarting its jobs")
+            if state['active'] and state['status'] in {'running', 'waiting', 'resuming'}:
+                self.notify('ready')
             return
         if record.get("status") == "running":
             raise LaunchError("Previous running components are missing; restore them before reattaching")
@@ -431,9 +455,12 @@ class Launcher(EnvironmentHost):
                     if event["type"] == "rejected" and self.request and data.get("request") == self.request["sequence"]:
                         self.active = False
                         raise LaunchError(f"{self.request['type']}: {data.get('message', data)}")
-                    if event["type"] == "accepted" and self.request and data.get("request") == self.request["sequence"]:
+                    if (event["type"] == "accepted" and self.request
+                            and data.get("request") == self.request["sequence"] and data.get('runId') == self.id):
                         self.record["workflow_id"] = data["workflowId"]
                         self.snapshot()
+                        if data.get('status') in {'running', 'waiting', 'resuming'}:
+                            self.notify('ready')
                     if "activityId" in data:  # A run event, mirrored in the engine's own numbering.
                         saved = {"sequence": data["store"], "runId": data["runId"], "type": event["type"],
                                  "activityId": data["activityId"], "time": data["time"], "dataJson": json.dumps(data["data"])}
@@ -475,6 +502,12 @@ class Launcher(EnvironmentHost):
                 self.interrupted.wait(0.2)
 
     def close(self):
+        try:
+            return self._close()
+        finally:
+            self.close_notifications()
+
+    def _close(self):
         if self.directory is None:
             if self.lease:
                 self.lease.close()

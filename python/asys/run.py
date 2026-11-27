@@ -2,8 +2,10 @@
 import argparse
 import fcntl
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import sys
 import time
 import uuid
@@ -29,6 +31,21 @@ from .worker_definitions import builtin_definition, definition_command, load_def
 WORKFLOW_SUFFIXES = {'.bpmn', '.yaml', '.yml'}
 
 
+def notification_fd(value):
+    try:
+        descriptor = int(value)
+        if descriptor < 3:
+            raise ValueError('standard input, output and error cannot carry startup notifications')
+        if not stat.S_ISFIFO(os.fstat(descriptor).st_mode):
+            raise ValueError('expected an inherited writable pipe')
+        if fcntl.fcntl(descriptor, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY:
+            raise ValueError('expected the writable end of a pipe')
+        os.set_inheritable(descriptor, False)
+    except (OSError, ValueError) as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+    return descriptor
+
+
 def arguments(argv):
     parser = argparse.ArgumentParser(prog='asys-run', allow_abbrev=False,
         description='Run a named worker or a workflow (YAML or BPMN) in the selected environment.',
@@ -46,6 +63,8 @@ def arguments(argv):
     parser.add_argument('--name', metavar='NAME', help='name displayed for this run')
     parser.add_argument('--process', default='', metavar='ID', help='select a process in a BPMN document')
     parser.add_argument('--human', action='store_true', help='answer workflow human requests in this terminal')
+    parser.add_argument('--notify-fd', type=notification_fd, metavar='FD',
+                        help='write workflow startup JSON lines to an inherited pipe (new runs and --resume)')
     parser.add_argument('--root', type=Path, default=state_root(), metavar='DIRECTORY', help=ROOT_HELP)
     execution_options(parser)
     parser.set_defaults(workspace=None, system=None, link=None, mount=None)
@@ -54,10 +73,12 @@ def arguments(argv):
     args.command = 'upgrade' if args.upgrade else 'resume' if args.resume else 'run'
     if args.resume or args.upgrade:
         option = '--upgrade' if args.upgrade else '--resume'
+        if args.upgrade and args.notify_fd is not None:
+            parser.error('--notify-fd supports new workflows and --resume, not --upgrade')
         if any(value is not None for value in (args.environment,args.worker,args.request,args.input,args.model,args.parameters,args.name,args.definitions)) or args.process:
             parser.error(f'{option} uses the saved run; do not supply a new environment, worker, request or configuration')
         if any(getattr(args, name) is not None for name in ('workspace','system','link','mount','dcomp_state_root','runtime_root')):
-            parser.error(f'{option} restores the saved workspace, system and connections; only --root and --human can be supplied')
+            parser.error(f'{option} restores the saved workspace, system and connections; do not supply new execution settings')
         args.run = args.upgrade or args.resume
         return args
     args.workspace = args.workspace or Path.cwd()
@@ -85,6 +106,8 @@ def arguments(argv):
             parser.error('A named worker requires REQUEST or --input FILE')
         if args.human or args.process:
             parser.error('--human and --process apply to workflows')
+        if args.notify_fd is not None:
+            parser.error('--notify-fd applies to workflows')
     if args.request is not None and not args.request.strip():
         parser.error('REQUEST must be nonempty')
     if args.model is not None and not args.model.strip():

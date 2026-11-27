@@ -124,6 +124,18 @@ Cancellation stops unfinished jobs and cleans up the run's owned components.
 Resume retains completed steps and project files and retries interrupted jobs
 with new IDs. Use the same state root for both commands.
 
+Parent applications can pass `--notify-fd FD` when starting or resuming a workflow.
+`FD` must be an inherited writable pipe descriptor greater than 2. The launcher
+writes JSON lines: `{"version":1,"event":"run","id":"RUN_ID"}` after saving the new
+run or validating the resumed run, then `{"version":1,"event":"ready","id":"RUN_ID"}`
+only after the engine accepts that run's start/resume request in an active state,
+or confirms active reattachment. Rejected and already completed executions never
+announce readiness. The descriptor closes after readiness or during cleanup and
+is not inherited by child processes. A notification write failure fails startup
+through the usual cleanup. EOF alone does not indicate readiness. Terminal stdin,
+stdout and stderr, including `--human`, keep their normal behavior. This option
+does not apply to named workers or `--upgrade`.
+
 ## 05 · Updating
 
 Each build is tagged with its version and commit, and an installation runs only
