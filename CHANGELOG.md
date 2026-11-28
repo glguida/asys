@@ -1,5 +1,32 @@
 # Release notes
 
+## 0.2.4
+
+- Separate project worker definitions, role assets and workflow files from the
+  execution environment. Select a package with `--definitions`; resume retains
+  the saved package. Keep agent sessions in run state rather than the workspace.
+- Add native workflow worktrees and pinned Git merges, including nested
+  submodules. Preserve worktree identity and merge intent across resume.
+- Support additional read-only and writable host mounts for worker and workflow
+  runs. Reuse environment images when their build inputs are unchanged, and let
+  environment builds finish without a fixed build timeout.
+- Add run cancellation and durable cancellation of individual coordinator
+  actions. Propagate failed actions promptly, validate nested action inputs and
+  keep cancellation effective while resolving workspaces and starting components.
+- Let a launcher reattach to preserved workflow execution through native resume
+  without restarting its jobs. Restrict interrupted-start cleanup to resources
+  owned by that launch and finish its outstanding component operation first.
+- Add `--notify-fd` startup notifications for host programs. The inherited pipe
+  reports the durable run identity and accepted execution separately; terminal
+  output is not a readiness protocol.
+- Avoid signal-handler deadlocks in launchers and Human terminals, including
+  repeated interrupts. Harden job process supervision and queue observation.
+- Retain unresolved Human requests across monitoring timeouts. Missing or
+  unavailable observations no longer imply that a pending request disappeared.
+- Show native workflow states and resumed job transcripts in run observation.
+  Judge assessment goals by the accuracy and completeness of their requested
+  report; negative findings do not require an unassigned repair.
+
 ## 0.2.2
 
 - Write workflows as YAML files (`asys: workflow/1`) whose steps name the
