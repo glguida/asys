@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -21,6 +22,68 @@ from asys.lifecycle import LaunchError, CommandTimeout
 
 
 class HostTests(unittest.TestCase):
+    def test_main_signal_handlers_release_claim_and_clean_up_without_event_lock_deadlock(self):
+        script = r'''
+import json, linecache, os, signal, sys, tempfile
+from pathlib import Path
+from unittest.mock import Mock, patch
+root = Path(sys.argv[1])
+sys.path[:0] = [str(root / 'asys-human-interface/python'), str(root / 'python'), str(root / 'asys-runtime')]
+from asys_human import launcher
+from asys_human.channel import Channel
+with tempfile.TemporaryDirectory(prefix='human-interrupt-') as directory:
+    argv = ['--private', '--plain', '--root', directory]
+    host = launcher.Launcher(launcher.arguments(argv))
+    host.directory = Path(directory)
+    host.name = 'trial-human'
+    host.owned = [host.name]
+    host.channel = Channel(host.directory / 'runtime', 'alice')
+    host.active = {'worker': 'writer', 'id': 'decision', 'token': 'held'}
+    host.setup = lambda: None
+    host.call = Mock(return_value={})
+    host.command = Mock(return_value='')
+    host.document = Mock(return_value={'components': [{'name': host.name}, {'name': 'unrelated'}]})
+    def execute():
+        if sys.argv[2] == 'locked':
+            with host.interrupted._cond:
+                os.kill(os.getpid(), signal.SIGINT)
+        else:
+            injected = False
+            def trace(frame, event, arg):
+                nonlocal injected
+                if not injected and event == 'line' and frame.f_locals.get('self') is host.interrupted:
+                    safe_update = frame.f_code.co_name == 'set_from_signal'
+                    unsafe_update = (frame.f_code.co_name == 'set' and
+                        linecache.getline(frame.f_code.co_filename, frame.f_lineno).strip() == 'self._flag = True')
+                    if safe_update or unsafe_update:
+                        injected = True
+                        os.kill(os.getpid(), signal.SIGINT)
+                return trace
+            sys.settrace(trace)
+            try:
+                os.kill(os.getpid(), signal.SIGINT)
+            finally:
+                sys.settrace(None)
+            assert injected
+        assert host.interrupted.is_set()
+        host.check_interrupt()
+        raise AssertionError('Human interruption was lost')
+    host.execute = execute
+    previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    with patch.object(launcher, 'Launcher', return_value=host):
+        assert launcher.main(argv) == 130
+    host.call.assert_called_once_with('ReleaseTask', {'id': 'decision', 'token': 'held'}, True)
+    assert host.command.call_args.args[0][-3:] == ['rm-component', 'asys', 'trial-human']
+    saved = json.loads((host.directory / 'session.json').read_text())
+    assert saved['active'] is None and saved['component_removed'], saved
+    assert all(signal.getsignal(sig) is handler for sig, handler in previous.items())
+'''
+        for scenario in ['nested', 'locked']:
+            with self.subTest(scenario=scenario):
+                result = subprocess.run([sys.executable, '-c', script, str(ROOT.parent), scenario],
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_received_reply_survives_acknowledgment_crossing_deadline(self):
         for delayed_operation in ('advance', 'prune'):
             with self.subTest(delayed_operation=delayed_operation), tempfile.TemporaryDirectory() as directory:

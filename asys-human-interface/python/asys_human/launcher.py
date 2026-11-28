@@ -505,7 +505,7 @@ def main(argv=None):
         interaction = Interaction()
     launcher = Launcher(args, interaction)
     def interrupt(*_):
-        launcher.interrupted.set()
+        launcher.interrupted.set_from_signal()
     previous = {sig: signal.signal(sig, interrupt) for sig in [signal.SIGINT, signal.SIGTERM]}
     try:
         if not fullscreen:
