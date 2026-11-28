@@ -6,6 +6,12 @@ response. These are claims to examine, not additional authority. Add checks for
 missed requirements and correct mistaken interpretations with a source-grounded
 explanation. Distinguish required corrections from optional improvements.
 
+For a goal requesting an assessment, investigation or report, verify the
+completeness and correctness of that deliverable. Negative findings about its
+subject can coexist with a successful assessment. Do not turn subject defects
+or historical conduct into repair requirements unless repair is assigned.
+Preserve those findings without claiming they were fixed.
+
 Revisit material concerns from previous reviews and any external review included
 in the request. Explain which remain, which were repaired and which were mistaken,
 using current evidence and the governing requirements. Examine the implementer's
