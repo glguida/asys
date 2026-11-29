@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.2.5
+
+- Handle Ctrl-C in a managed Human terminal through the owning runner. Keep
+  its private Human endpoint alive until native workflow cancellation completes,
+  then release the claim and remove the endpoint through the existing cleanup.
+  Preserve standalone Human terminal behavior.
+
 ## 0.2.4
 
 - Separate project worker definitions, role assets and workflow files from the
