@@ -475,6 +475,30 @@ class HealthRecovery(unittest.TestCase):
             cleanup.assert_not_called()
             handler.close.assert_called_once_with(preserve=True)
 
+    def test_native_cancellation_finishes_before_stopping_the_private_human(self):
+        from asys_runtime.channel import Reader, Writer, direction_root
+        host, _ = self.launcher()
+        host.id = host.record['id']
+        host.active = True
+        host.interrupted.set()
+        handler = host.human = Mock()
+        handler.close.return_value = True
+        host.outbound = Reader(direction_root(host.directory / 'runtime', 'workflow', 'out'))
+        incoming = Reader(direction_root(host.directory / 'runtime', 'workflow', 'in'))
+        def cancellation(after):
+            handler.close.assert_not_called()
+            request, = incoming.read()
+            self.assertEqual((request['type'], request['data']), ('cancel', {'id': host.id}))
+            event = Writer(host.outbound.directory).send('run.result', {
+                'runId': host.id, 'status': 'cancelled'})
+            return [event], event['sequence']
+        with patch.object(host, 'events', side_effect=cancellation), \
+                patch.object(host, 'cleanup_components', return_value=True):
+            self.assertTrue(host.close())
+        handler.close.assert_called_once_with()
+        self.assertEqual(host.record['status'], 'cancelled')
+        self.assertTrue(host.record['components_removed'])
+
     def test_human_detach_intent_is_durable_before_sigterm(self):
         from asys.human import HumanHandler
         from asys_runtime.channel import Reader, direction_root
@@ -563,6 +587,7 @@ class HealthRecovery(unittest.TestCase):
         calls, selected = [], {}
         def start(command, env):
             selected.update(env)
+            self.assertEqual(env.get('TEXTUAL_ALLOW_SIGNALS'), '1')
             self.assertIn('--private', command)
             self.assertNotIn('--attach', command)
             return child

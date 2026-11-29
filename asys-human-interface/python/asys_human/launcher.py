@@ -504,7 +504,11 @@ def main(argv=None):
             return 1
         interaction = Interaction()
     launcher = Launcher(args, interaction)
-    def interrupt(*_):
+    def interrupt(sig, *_):
+        # The owning workflow receives the same terminal SIGINT. It cancels
+        # native work before sending SIGTERM to remove this private endpoint.
+        if sig == signal.SIGINT and args.private and os.environ.get("ASYS_HUMAN_ATTACHMENT"):
+            return
         launcher.interrupted.set_from_signal()
     previous = {sig: signal.signal(sig, interrupt) for sig in [signal.SIGINT, signal.SIGTERM]}
     try:

@@ -31,6 +31,7 @@ class HumanHandler:
             command += [flag, options[index + 1]]
         attachment = uuid.uuid4().hex
         self.process = subprocess.Popen(command, env={**os.environ, 'DCOMP_BINARY': self.host.dcomp[0],
+                                                     'TEXTUAL_ALLOW_SIGNALS': '1',
                                                      'ASYS_HUMAN_ATTACHMENT': attachment})
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:

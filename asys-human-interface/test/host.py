@@ -31,6 +31,9 @@ root = Path(sys.argv[1])
 sys.path[:0] = [str(root / 'asys-human-interface/python'), str(root / 'python'), str(root / 'asys-runtime')]
 from asys_human import launcher
 from asys_human.channel import Channel
+os.environ.pop('ASYS_HUMAN_ATTACHMENT', None)
+if sys.argv[2] == 'managed':
+    os.environ['ASYS_HUMAN_ATTACHMENT'] = 'workflow-owned-terminal'
 with tempfile.TemporaryDirectory(prefix='human-interrupt-') as directory:
     argv = ['--private', '--plain', '--root', directory]
     host = launcher.Launcher(launcher.arguments(argv))
@@ -44,7 +47,15 @@ with tempfile.TemporaryDirectory(prefix='human-interrupt-') as directory:
     host.command = Mock(return_value='')
     host.document = Mock(return_value={'components': [{'name': host.name}, {'name': 'unrelated'}]})
     def execute():
-        if sys.argv[2] == 'locked':
+        if sys.argv[2] == 'managed':
+            os.kill(os.getpid(), signal.SIGINT)
+            assert not host.interrupted.is_set(), 'The owner must cancel native work first'
+            host.call.assert_not_called()
+            host.command.assert_not_called()
+            assert host.owned == [host.name] and host.active['token'] == 'held'
+            # Only the owning workflow's later stop may release and remove it.
+            os.kill(os.getpid(), signal.SIGTERM)
+        elif sys.argv[2] == 'locked':
             with host.interrupted._cond:
                 os.kill(os.getpid(), signal.SIGINT)
         else:
@@ -78,7 +89,7 @@ with tempfile.TemporaryDirectory(prefix='human-interrupt-') as directory:
     assert saved['active'] is None and saved['component_removed'], saved
     assert all(signal.getsignal(sig) is handler for sig, handler in previous.items())
 '''
-        for scenario in ['nested', 'locked']:
+        for scenario in ['nested', 'locked', 'managed']:
             with self.subTest(scenario=scenario):
                 result = subprocess.run([sys.executable, '-c', script, str(ROOT.parent), scenario],
                                         capture_output=True, text=True, timeout=5)
