@@ -34,8 +34,24 @@ export class Actions {
       if (state && (['completed', 'cancelled'].includes(state.status) || (accepted && state.status === 'running'))) {
         return { id, action: state.request.action, status: state.status, ...(state.status === 'completed' && { result: state.result }) };
       }
+      if (!state && !await this.known(id)) {
+        throw new Error('Unknown action request ID; wait only for an ID that start_action returned');
+      }
       await setTimeout(50, undefined, { signal });
     }
+  }
+  // An ID nobody started has no result to wait for. This job's own requests
+  // are files; those inherited through a job-replacing resume have none, but
+  // the producer lists them in state.json, which it writes after their results.
+  // Until the producer has published that list, the ID may still be inherited.
+  async known(id) {
+    const read = async file => {
+      try { return await readJSON(join(this.directory, file)); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+    };
+    if (await read(join('requests', `${id}.json`))) return true;
+    const state = await read('state.json');
+    return !state || Object.hasOwn(state.actions ?? {}, id);
   }
   async cancel(id, { signal } = {}) {
     if (!this.canCancel) throw new Error('This workflow does not support action cancellation');
@@ -78,7 +94,7 @@ export function actionTools(actions) {
       parameters: { type: 'object', properties: { action: { type: 'string', enum: actions.entries.map(entry => entry.id) },
         input: { type: ['object', 'array', 'string', 'number', 'boolean', 'null'] } }, required: ['action'], additionalProperties: false },
       async execute(callId, args, signal) { return text(await actions.start(callId, args.action, args.input, { signal })); } },
-    { name: 'wait_action', label: 'Wait for work', description: 'Wait for a previously started action to complete and return its result.',
+    { name: 'wait_action', label: 'Wait for work', description: 'Wait for a previously started action to complete and return its result. The id is the request ID that start_action returned; an ID that was never started is an error.',
       parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
       async execute(_callId, args, signal) { return text(await actions.wait(args.id, { signal })); } },
     ...(actions.canCancel ? [{ name: 'cancel_action', label: 'Cancel work',

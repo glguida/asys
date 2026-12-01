@@ -16,6 +16,41 @@ test('cancellation is capability-gated and rejects unknown action IDs before pub
   await assert.rejects(actions.cancel('a'.repeat(64)), /Unknown action request ID/);
 });
 
+test('waiting for an action nobody started fails instead of blocking', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'asys-actions-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const actions = new Actions(directory, [{ id: 'approval' }]);
+  const wait = actionTools(actions).find(tool => tool.name === 'wait_action');
+  const id = 'a'.repeat(64), invented = 'b'.repeat(64), request = { id, action: 'approval', input: {} };
+  for (const sub of ['requests', 'results']) await mkdir(join(directory, 'actions', sub), { recursive: true });
+  const within = signal => ({ signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]) });
+  // Regression: a coordinator waited for an ID it had made up, in the same
+  // message as the start that would have returned the real one, and never woke.
+  await writeJSON(join(directory, 'actions/state.json'), { entries: [], running: [], actions: {} });
+  await assert.rejects(wait.execute('call', { id: invented }, AbortSignal.timeout(2000)), /Unknown action request ID/);
+  await assert.rejects(wait.execute('call', { id: 'not an id' }), /Invalid action request ID/);
+
+  // A request the producer has not answered yet is still awaited.
+  await writeJSON(join(directory, 'actions/requests', `${id}.json`), request);
+  const pending = new AbortController();
+  const waiting = actions.wait(id, within(pending.signal));
+  await writeJSON(join(directory, 'actions/results', `${id}.json`), { request, status: 'completed', result: 'done' });
+  assert.deepEqual(await waiting, { id, action: 'approval', status: 'completed', result: 'done' });
+
+  // So is an inherited action: listed by the producer, without a request file.
+  await rm(join(directory, 'actions/requests', `${id}.json`));
+  await rm(join(directory, 'actions/results', `${id}.json`));
+  await writeJSON(join(directory, 'actions/state.json'),
+    { entries: [], running: ['approval'], actions: { [id]: { action: 'approval', status: 'running' } } });
+  const inherited = actions.wait(id, within(pending.signal));
+  await writeJSON(join(directory, 'actions/results', `${id}.json`), { request, status: 'cancelled' });
+  assert.deepEqual(await inherited, { id, action: 'approval', status: 'cancelled' });
+
+  // Before the producer has published anything, an ID cannot be ruled out.
+  await rm(join(directory, 'actions/state.json'));
+  await assert.rejects(actions.wait(invented, { signal: AbortSignal.timeout(300) }), /aborted|timeout/i);
+});
+
 for (const inherited of [false, true]) for (const status of ['cancelled', 'completed']) {
   test(`cancellation is durable and idempotent and preserves ${status} (inherited: ${inherited})`, async t => {
     const directory = await mkdtemp(join(tmpdir(), 'asys-actions-'));
