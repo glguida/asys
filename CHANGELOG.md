@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.2.6
+
+- Fail `wait_action` for a request ID that `start_action` never returned.
+  It used to poll forever, and because a harness delivers no reply until every
+  call in a message has finished, one invented ID froze the coordinator along
+  with the results of the actions it had really started.
+
 ## 0.2.5
 
 - Handle Ctrl-C in a managed Human terminal through the owning runner. Keep
